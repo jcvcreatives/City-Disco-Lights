@@ -55,6 +55,16 @@ export interface GenreDefinition {
   crowdBonusDesc: string;
 }
 
+export interface LiveAudioPeakLevels {
+  kickPeak: number; // 0..1 sub-kick drum transient impact envelope (35–115 Hz + kick impulse)
+  bassPeak: number; // 0..1 bassline & low-end energy envelope (60–260 Hz + synth bass impulse)
+  midPeak: number; // 0..1 snare/clap & synth lead mid-band energy (300–2400 Hz)
+  highPeak: number; // 0..1 hi-hat & sparkle high-frequency energy (2800–9000 Hz)
+  masterPeak: number; // 0..1 overall club master bus RMS/peak level
+  isKickHit: boolean; // true during the sharp attack crest of a kick drum hit
+  isBassHit: boolean; // true during an active bassline note hit
+}
+
 export const CLUB_GENRES: GenreDefinition[] = [
   {
     id: 'Pop',
@@ -489,6 +499,26 @@ class SoundEngine {
   private lastAmbientClinkTime: number = 0;
   private lastAmbientLaughTime: number = 0;
 
+  // Live Audio Peak-Level Metering & FFT Analyser Bus (for audio-reactive dance floor tiles & decorative lighting)
+  private analyser: AnalyserNode | null = null;
+  private freqBins: Uint8Array<ArrayBuffer> | null = null;
+  private timeBins: Uint8Array<ArrayBuffer> | null = null;
+  private customMediaSource: MediaElementAudioSourceNode | null = null;
+  private kickImpulseMs: number = 0;
+  private kickImpulseStrength: number = 0;
+  private bassImpulseMs: number = 0;
+  private bassImpulseStrength: number = 0;
+  private midImpulseMs: number = 0;
+  private midImpulseStrength: number = 0;
+  private highImpulseMs: number = 0;
+  private highImpulseStrength: number = 0;
+  private smoothedKickPeak: number = 0;
+  private smoothedBassPeak: number = 0;
+  private smoothedMidPeak: number = 0;
+  private smoothedHighPeak: number = 0;
+  private smoothedMasterPeak: number = 0;
+  private lastPeakSampleMs: number = 0;
+
   constructor() {
     if (typeof window !== 'undefined') {
       const handleUserGesture = () => {
@@ -517,8 +547,16 @@ class SoundEngine {
 
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.value = this.isMuted ? 0 : 0.88;
+
+        this.analyser = this.ctx.createAnalyser();
+        this.analyser.fftSize = 256; // 128 frequency bins (~172 Hz/bin at 44.1 kHz) for zero-latency 60fps metering
+        this.analyser.smoothingTimeConstant = 0.62;
+        this.freqBins = new Uint8Array(this.analyser.frequencyBinCount);
+        this.timeBins = new Uint8Array(this.analyser.fftSize);
+
         this.masterGain.connect(comp);
-        comp.connect(this.ctx.destination);
+        comp.connect(this.analyser);
+        this.analyser.connect(this.ctx.destination);
 
         // Pre-build 1-second white noise buffer for crisp snares, claps & hi-hats
         const len = this.ctx.sampleRate;
@@ -920,10 +958,19 @@ class SoundEngine {
     if (typeof window !== 'undefined') {
       if (!this.customAudioEl) {
         this.customAudioEl = new Audio();
+        this.customAudioEl.crossOrigin = 'anonymous';
         this.customAudioEl.loop = true;
       }
       this.customAudioEl.src = url;
       this.customAudioEl.volume = this.isMuted ? 0 : 0.9;
+      if (this.ctx && !this.customMediaSource) {
+        try {
+          this.customMediaSource = this.ctx.createMediaElementSource(this.customAudioEl);
+          this.customMediaSource.connect(this.getOutNode(this.ctx));
+        } catch {
+          // Ignore if MediaElementSource already attached or CORS-restricted
+        }
+      }
       if (!this.isMuted && !this.isPaused) {
         this.customAudioEl.play().catch(() => {});
       }
@@ -1096,6 +1143,33 @@ class SoundEngine {
     this.crowdHypeTier = Math.max(1, Math.min(3, hypeTier));
     this.tickAmbientCrowdEvents(stepIdx);
 
+    // Record live transient peak impulses on every sequencer step (drives 60fps lighting & dance floor sync even when muted/streaming)
+    const nowPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const p = this.activePattern;
+    const isDrop = this.dropStepsRemaining > 0;
+    const hasKickStep = Boolean(p.kick[stepIdx] || (isDrop && stepIdx % 4 === 0));
+    const hasBassStep = Boolean(p.bass[stepIdx]);
+    const hasSnareStep = Boolean(p.snare[stepIdx]);
+    const hasHatStep = Boolean(p.hihat[stepIdx] || p.openHat[stepIdx]);
+    const hasArpStep = Boolean(p.arp[stepIdx]);
+
+    if (hasKickStep) {
+      this.kickImpulseMs = nowPerfMs;
+      this.kickImpulseStrength = Math.min(1.0, (isDrop ? 1.0 : 0.86) * Math.max(0.85, p.bassBoost * 0.78));
+    }
+    if (hasBassStep) {
+      this.bassImpulseMs = nowPerfMs;
+      this.bassImpulseStrength = Math.min(1.0, (isDrop ? 0.98 : 0.82) * Math.max(0.85, p.bassBoost * 0.75));
+    }
+    if (hasSnareStep || hasArpStep) {
+      this.midImpulseMs = nowPerfMs;
+      this.midImpulseStrength = hasSnareStep ? 0.88 : 0.66;
+    }
+    if (hasHatStep) {
+      this.highImpulseMs = nowPerfMs;
+      this.highImpulseStrength = p.openHat[stepIdx] ? 0.85 : 0.62;
+    }
+
     // If an external streaming service (YouTube / Spotify / Apple Music) or uploaded song is actively playing,
     // keep the 16-step beat clock running for dance floor lights & chibi dancers while muting internal synth notes
     if (this.externalStreamActive) {
@@ -1109,21 +1183,19 @@ class SoundEngine {
     if (!ctx || ctx.state !== 'running') return;
 
     const now = ctx.currentTime;
-    const p = this.activePattern;
     const stepDur = 60 / Math.max(60, this.bpm) / 4;
     const chord = p.progression[barIdx % p.progression.length] || [0, 4, 7];
-    const isDrop = this.dropStepsRemaining > 0;
     if (this.dropStepsRemaining > 0) {
       this.dropStepsRemaining--;
     }
 
     // 1. Kick Drum
-    if (p.kick[stepIdx] || (isDrop && stepIdx % 4 === 0)) {
+    if (hasKickStep) {
       this.playKick(ctx, now, isDrop, p.bassBoost);
     }
 
     // 2. Snare / Clap
-    if (p.snare[stepIdx]) {
+    if (hasSnareStep) {
       this.playSnareOrClap(ctx, now, p.useClap);
     }
 
@@ -1138,7 +1210,7 @@ class SoundEngine {
     }
 
     // 5. Punchy 2-Octave Club Bassline (audible on both subwoofers & laptop/tablet speakers)
-    if (p.bass[stepIdx]) {
+    if (hasBassStep) {
       const interval = chord[0] + (stepIdx % 8 === 4 ? 7 : 0);
       const midBassMidi = p.rootMidi + interval;
       const subBassMidi = midBassMidi - 12;
@@ -1209,6 +1281,11 @@ class SoundEngine {
   public triggerBassDrop() {
     this.unlockAudio();
     this.dropStepsRemaining = 16;
+    const nowPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.kickImpulseMs = nowPerfMs;
+    this.kickImpulseStrength = 1.0;
+    this.bassImpulseMs = nowPerfMs;
+    this.bassImpulseStrength = 1.0;
     this.bassDropListeners.forEach((cb) => cb());
     const ctx = this.getContext();
     if (!ctx) return;
@@ -1250,6 +1327,20 @@ class SoundEngine {
    */
   public previewChannelHit(channel: 'kick' | 'snare' | 'hihat' | 'openHat' | 'bass' | 'arp') {
     this.unlockAudio();
+    const nowPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (channel === 'kick') {
+      this.kickImpulseMs = nowPerfMs;
+      this.kickImpulseStrength = 0.92;
+    } else if (channel === 'bass') {
+      this.bassImpulseMs = nowPerfMs;
+      this.bassImpulseStrength = 0.9;
+    } else if (channel === 'snare' || channel === 'arp') {
+      this.midImpulseMs = nowPerfMs;
+      this.midImpulseStrength = 0.85;
+    } else {
+      this.highImpulseMs = nowPerfMs;
+      this.highImpulseStrength = 0.8;
+    }
     const ctx = this.getContext();
     if (!ctx) return;
     const now = ctx.currentTime;
@@ -1369,6 +1460,231 @@ class SoundEngine {
   public getBpm(): number {
     return this.bpm;
   }
+
+  /**
+   * Samples live Web Audio API FFT spectrum & time-domain peak levels blended with
+   * sub-millisecond sequencer transient envelopes so dance floor tiles and decorative
+   * lighting pulse dynamically with the live bassline and kick drum levels at 60fps.
+   */
+  public getLiveAudioPeakLevels(): LiveAudioPeakLevels {
+    if (this.isPaused) {
+      return {
+        kickPeak: 0,
+        bassPeak: 0,
+        midPeak: 0,
+        highPeak: 0,
+        masterPeak: 0,
+        isKickHit: false,
+        isBassHit: false,
+      };
+    }
+
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dtSec =
+      this.lastPeakSampleMs > 0
+        ? Math.min(0.1, Math.max(0.001, (nowMs - this.lastPeakSampleMs) * 0.001))
+        : 0.016;
+    this.lastPeakSampleMs = nowMs;
+
+    // 1. Compute analytical transient envelopes from scheduled kick, bass, snare/lead, and hi-hat hits
+    const kickElapsedSec = Math.max(0, (nowMs - this.kickImpulseMs) * 0.001);
+    const bassElapsedSec = Math.max(0, (nowMs - this.bassImpulseMs) * 0.001);
+    const midElapsedSec = Math.max(0, (nowMs - this.midImpulseMs) * 0.001);
+    const highElapsedSec = Math.max(0, (nowMs - this.highImpulseMs) * 0.001);
+
+    // Fast punchy kick decay (~210ms time constant) and warm resonant bassline decay (~290ms time constant)
+    const kickEnv =
+      this.kickImpulseMs > 0
+        ? this.kickImpulseStrength * Math.exp(-kickElapsedSec / 0.145)
+        : 0;
+    const bassEnv =
+      this.bassImpulseMs > 0
+        ? this.bassImpulseStrength * Math.exp(-bassElapsedSec / 0.22)
+        : 0;
+    const midEnv =
+      this.midImpulseMs > 0
+        ? this.midImpulseStrength * Math.exp(-midElapsedSec / 0.16)
+        : 0;
+    const highEnv =
+      this.highImpulseMs > 0
+        ? this.highImpulseStrength * Math.exp(-highElapsedSec / 0.11)
+        : 0;
+
+    // 2. Sample real-time Web Audio AnalyserNode FFT frequency bins & waveform peak when audio context is active
+    let fftKick = 0;
+    let fftBass = 0;
+    let fftMid = 0;
+    let fftHigh = 0;
+    let wavePeak = 0;
+
+    if (
+      this.ctx &&
+      this.ctx.state === 'running' &&
+      !this.isMuted &&
+      this.analyser &&
+      this.freqBins &&
+      this.timeBins
+    ) {
+      this.analyser.getByteFrequencyData(this.freqBins);
+      this.analyser.getByteTimeDomainData(this.timeBins);
+
+      // At 44.1kHz..48kHz with fftSize=256 (128 bins), each bin is ~172..187 Hz:
+      // Bins 0..1: Sub-kick & fundamental punch (~0 - 350 Hz)
+      fftKick = Math.max(this.freqBins[0], this.freqBins[1]) / 255;
+
+      // Bins 1..3: Bassline & upper bass harmonics (~170 - 700 Hz)
+      fftBass =
+        (this.freqBins[1] * 1.15 + this.freqBins[2] * 1.0 + this.freqBins[3] * 0.85) /
+        (255 * 3.0);
+
+      // Bins 4..14: Snare, claps, chord stabs & supersaw lead (~700 - 2600 Hz)
+      let midSum = 0;
+      for (let i = 4; i <= 14; i++) {
+        midSum += this.freqBins[i];
+      }
+      fftMid = midSum / (11 * 255);
+
+      // Bins 15..42: Hi-hats, air & sparkle (~2600 - 7800 Hz)
+      let highSum = 0;
+      for (let i = 15; i <= 42; i++) {
+        highSum += this.freqBins[i];
+      }
+      fftHigh = highSum / (28 * 255);
+
+      // Time-domain instantaneous waveform amplitude excursion
+      let maxExcursion = 0;
+      for (let i = 0; i < this.timeBins.length; i += 2) {
+        const exc = Math.abs(this.timeBins[i] - 128) / 128;
+        if (exc > maxExcursion) maxExcursion = exc;
+      }
+      wavePeak = Math.min(1, maxExcursion * 1.35);
+    }
+
+    // 3. Fuse real-time FFT spectrum energy with transient step envelopes
+    const rawKick = Math.min(1, Math.max(kickEnv, fftKick * 0.92 + kickEnv * 0.35));
+    const rawBass = Math.min(
+      1,
+      Math.max(bassEnv, fftBass * 0.95 + bassEnv * 0.32, rawKick * 0.55)
+    );
+    const rawMid = Math.min(1, Math.max(midEnv, fftMid * 1.15));
+    const rawHigh = Math.min(1, Math.max(highEnv, fftHigh * 1.3));
+    const rawMaster = Math.min(
+      1,
+      Math.max(wavePeak, rawKick * 0.5 + rawBass * 0.35 + rawMid * 0.25)
+    );
+
+    // 4. Asymmetric attack/release ballistics (instant attack on drum/bass transients, smooth musical release)
+    const attackAlpha = Math.min(1, dtSec * 48);
+    const releaseAlpha = Math.min(1, dtSec * 11.5);
+
+    this.smoothedKickPeak +=
+      (rawKick - this.smoothedKickPeak) *
+      (rawKick > this.smoothedKickPeak ? attackAlpha : releaseAlpha);
+    this.smoothedBassPeak +=
+      (rawBass - this.smoothedBassPeak) *
+      (rawBass > this.smoothedBassPeak ? attackAlpha : releaseAlpha * 0.88);
+    this.smoothedMidPeak +=
+      (rawMid - this.smoothedMidPeak) *
+      (rawMid > this.smoothedMidPeak ? attackAlpha : releaseAlpha);
+    this.smoothedHighPeak +=
+      (rawHigh - this.smoothedHighPeak) *
+      (rawHigh > this.smoothedHighPeak ? attackAlpha : releaseAlpha * 1.2);
+    this.smoothedMasterPeak +=
+      (rawMaster - this.smoothedMasterPeak) *
+      (rawMaster > this.smoothedMasterPeak ? attackAlpha : releaseAlpha);
+
+    return {
+      kickPeak: Math.max(0, Math.min(1, this.smoothedKickPeak)),
+      bassPeak: Math.max(0, Math.min(1, this.smoothedBassPeak)),
+      midPeak: Math.max(0, Math.min(1, this.smoothedMidPeak)),
+      highPeak: Math.max(0, Math.min(1, this.smoothedHighPeak)),
+      masterPeak: Math.max(0, Math.min(1, this.smoothedMasterPeak)),
+      isKickHit: this.smoothedKickPeak >= 0.58 || kickElapsedSec < 0.065,
+      isBassHit: this.smoothedBassPeak >= 0.52 || bassElapsedSec < 0.085,
+    };
+  }
+
+  private smoothedSpectrumBands: number[] = new Array(28).fill(0.08);
+
+  /**
+   * Returns an array of smoothed, normalized (0..1) multi-band frequency spectrum levels
+   * across sub-bass, bassline, low-mid, synth-chord mid, and treble bands.
+   * Blends live Web Audio AnalyserNode FFT bins with the active beat pattern's harmonic
+   * transient envelopes so the background visualizer reacts smoothly across all playback modes.
+   */
+  public getLiveSpectrumBands(bandCount: number = 24): number[] {
+    const count = Math.max(8, Math.min(28, bandCount));
+    if (this.isPaused) {
+      for (let i = 0; i < count; i++) {
+        this.smoothedSpectrumBands[i] *= 0.88;
+      }
+      return this.smoothedSpectrumBands.slice(0, count);
+    }
+
+    const nowSec = (typeof performance !== 'undefined' ? performance.now() : Date.now()) * 0.001;
+    const hasLiveFft =
+      Boolean(
+        this.ctx &&
+          this.ctx.state === 'running' &&
+          !this.isMuted &&
+          this.analyser &&
+          this.freqBins
+      );
+
+    const stepPhase = (this.step % 16) / 16;
+    const rootNorm = Math.max(0, Math.min(1, ((this.activePattern?.rootMidi || 45) - 36) / 24));
+
+    for (let i = 0; i < count; i++) {
+      const ratio = i / Math.max(1, count - 1); // 0 = sub-bass, 1 = air/treble
+
+      // 1. Sample logarithmic FFT bin window when Web Audio AnalyserNode is active
+      let fftVal = 0;
+      if (hasLiveFft && this.freqBins) {
+        // Map band index logarithmically across FFT bins 0..52
+        const binFloat = Math.pow(ratio, 1.55) * 46;
+        const binLow = Math.max(0, Math.min(this.freqBins.length - 1, Math.floor(binFloat)));
+        const binHigh = Math.max(0, Math.min(this.freqBins.length - 1, binLow + 1));
+        const frac = binFloat - binLow;
+        const rawBin =
+          (this.freqBins[binLow] * (1 - frac) + this.freqBins[binHigh] * frac) / 255;
+        // Slight high-frequency tilt compensation so mid/treble bars stay visually balanced
+        fftVal = Math.min(1, rawBin * (0.92 + ratio * 0.65));
+      }
+
+      // 2. Analytical harmonic spectrum model driven by live kick/bass/mid/high envelopes
+      const subWeight = Math.exp(-Math.pow(ratio / 0.17, 2));
+      const bassWeight = Math.exp(-Math.pow((ratio - (0.22 + rootNorm * 0.08)) / 0.18, 2));
+      const midWeight = Math.exp(-Math.pow((ratio - 0.54) / 0.22, 2));
+      const highWeight = Math.exp(-Math.pow((ratio - 0.84) / 0.2, 2));
+
+      // Subtle traveling harmonic ripple across adjacent equalizer bands
+      const harmonicWave =
+        0.5 +
+        0.5 *
+          Math.sin(
+            nowSec * (3.6 + (this.bpm / 120) * 1.8) +
+              i * 0.58 +
+              stepPhase * Math.PI * 2
+          );
+
+      const envVal =
+        this.smoothedKickPeak * subWeight * 0.96 +
+        this.smoothedBassPeak * bassWeight * (0.82 + harmonicWave * 0.24) +
+        this.smoothedMidPeak * midWeight * (0.76 + harmonicWave * 0.28) +
+        this.smoothedHighPeak * highWeight * (0.72 + (1 - harmonicWave) * 0.3) +
+        0.05 +
+        0.04 * harmonicWave;
+
+      const target = Math.min(1, Math.max(fftVal * 0.88 + envVal * 0.35, envVal));
+      const prev = this.smoothedSpectrumBands[i] ?? 0.08;
+      // Fast attack, smooth liquid decay
+      const alpha = target > prev ? 0.46 : 0.16;
+      this.smoothedSpectrumBands[i] = prev + (target - prev) * alpha;
+    }
+
+    return this.smoothedSpectrumBands.slice(0, count);
+  }
 }
 
 export const soundEngine = new SoundEngine();
+

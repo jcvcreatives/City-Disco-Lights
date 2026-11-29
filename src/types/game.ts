@@ -159,6 +159,14 @@ export interface GuestAgent {
   taxiWaitElapsed?: number;
   taxiWaitTarget?: number;
   taxiLineIndex?: number;
+  socialInteractionType?: 'HIGH_FIVE' | 'HANDSHAKE';
+  socialInteractionPartnerId?: string;
+  socialInteractionPartnerName?: string;
+  socialInteractionTimer?: number;
+  socialInteractionDuration?: number;
+  socialInteractionCooldown?: number;
+  socialPartnerScreenDir?: -1 | 1;
+  socialPartnerGridCoord?: { x: number; y: number };
 }
 
 export interface VipBottleServiceTray {

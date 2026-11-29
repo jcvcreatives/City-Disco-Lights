@@ -27,7 +27,7 @@ import {
   STAIRS_COORD,
 } from '../utils/pathfinding';
 import { assetManager } from '../utils/assetManager';
-import { soundEngine } from '../audio/soundEngine';
+import { LiveAudioPeakLevels, soundEngine } from '../audio/soundEngine';
 
 export interface ClubSimulationMetrics {
   totalHype: number;
@@ -952,6 +952,578 @@ function fillStrokeRoundedRect(
   }
 }
 
+type FloorDropKind = 'GOLDEN_TIP' | 'HYPE_STAR' | 'VIP_DIAMOND';
+
+interface FloorDropPickup {
+  id: string;
+  floor: FloorLevel;
+  gridX: number;
+  gridY: number;
+  kind: FloorDropKind;
+  baseCash: number;
+  baseXp: number;
+  age: number;
+  maxAge: number;
+  bobPhase: number;
+}
+
+interface HypeComboState {
+  count: number;
+  timer: number;
+  maxTimer: number;
+  popAge: number;
+  lastRewardText: string;
+}
+
+function isoToScreen(
+  gx: number,
+  gy: number,
+  z: number,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number
+): { x: number; y: number } {
+  return {
+    x: originX + (gx - gy) * (tileW / 2),
+    y: originY + (gx + gy) * (tileH / 2) - z,
+  };
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  const num = parseInt(
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean,
+    16
+  );
+  const r = (num >> 16) & 255;
+  const g = (num >> 8) & 255;
+  const b = num & 255;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha)).toFixed(3)})`;
+}
+
+/**
+ * Beat-Synced Volumetric Stage Laser Beams & Atmospheric Light Cones sweeping from the back DJ/stage wall across the club floor.
+ */
+function drawClubVolumetricLaserBeams(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  t: number,
+  sequencer: RhythmicLightingSequencerState,
+  moodProfile: ClubMoodLightingProfile,
+  isPartyActive: boolean
+) {
+  ctx.save();
+  const prevComp = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'screen';
+
+  const laserAnchors = [
+    { gx: 2.3, gy: 0.08, z: 74, color: moodProfile.primaryHex || '#22d3ee', phaseOffset: 0.0 },
+    { gx: 5.0, gy: 0.08, z: 82, color: '#e879f9', phaseOffset: 1.4 },
+    { gx: 7.7, gy: 0.08, z: 74, color: moodProfile.secondaryHex || '#38bdf8', phaseOffset: 2.8 },
+    { gx: 0.08, gy: 3.4, z: 72, color: '#facc15', phaseOffset: 4.1 },
+  ];
+
+  const beatFlash =
+    0.58 +
+    sequencer.kickPeak * 0.65 +
+    sequencer.bassPeak * 0.42 +
+    (isPartyActive ? 0.35 : 0);
+
+  for (let i = 0; i < laserAnchors.length; i++) {
+    const anchor = laserAnchors[i];
+    const src = isoToScreen(anchor.gx, anchor.gy, anchor.z * scale, originX, originY, tileW, tileH);
+
+    // 2 sweeping fan rays per laser projector
+    for (let r = -1; r <= 1; r += 2) {
+      const sweep = Math.sin(t * (1.55 + i * 0.22) + anchor.phaseOffset + r * 0.65);
+      const targetGx = Math.max(0.8, Math.min(9.1, 4.8 + sweep * 3.4 + r * 0.8));
+      const targetGy = Math.max(1.2, Math.min(9.1, 5.2 + Math.cos(t * 1.25 + anchor.phaseOffset - r * 0.5) * 3.1));
+
+      const dstCenter = isoToScreen(targetGx, targetGy, 2 * scale, originX, originY, tileW, tileH);
+      const coneHalfW = (18 + sequencer.kickEnvelope * 11) * scale;
+
+      const beamGrad = ctx.createLinearGradient(src.x, src.y, dstCenter.x, dstCenter.y);
+      beamGrad.addColorStop(0, hexToRgba(anchor.color, Math.min(0.42, 0.24 * beatFlash)));
+      beamGrad.addColorStop(0.55, hexToRgba(anchor.color, Math.min(0.22, 0.11 * beatFlash)));
+      beamGrad.addColorStop(1, hexToRgba(anchor.color, 0));
+
+      ctx.fillStyle = beamGrad;
+      ctx.beginPath();
+      ctx.moveTo(src.x, src.y);
+      ctx.lineTo(dstCenter.x - coneHalfW, dstCenter.y);
+      ctx.lineTo(dstCenter.x + coneHalfW, dstCenter.y);
+      ctx.closePath();
+      ctx.fill();
+
+      // Core coherent laser line
+      const lineGrad = ctx.createLinearGradient(src.x, src.y, dstCenter.x, dstCenter.y);
+      lineGrad.addColorStop(0, hexToRgba('#ffffff', Math.min(0.65, 0.38 * beatFlash)));
+      lineGrad.addColorStop(0.35, hexToRgba(anchor.color, Math.min(0.5, 0.28 * beatFlash)));
+      lineGrad.addColorStop(1, hexToRgba(anchor.color, 0.02));
+
+      ctx.strokeStyle = lineGrad;
+      ctx.lineWidth = (1.5 + sequencer.kickEnvelope * 1.1) * scale;
+      ctx.beginPath();
+      ctx.moveTo(src.x, src.y);
+      ctx.lineTo(dstCenter.x, dstCenter.y);
+      ctx.stroke();
+
+      // Floor laser hotspot ellipse
+      ctx.fillStyle = hexToRgba(anchor.color, Math.min(0.35, 0.18 * beatFlash));
+      ctx.beginPath();
+      ctx.ellipse(
+        dstCenter.x,
+        dstCenter.y,
+        (7 + sequencer.kickEnvelope * 4) * scale,
+        (3.5 + sequencer.kickEnvelope * 2) * scale,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+    }
+
+    // Emitter lens flare on the truss
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(src.x, src.y, 2.6 * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.globalCompositeOperation = prevComp;
+  ctx.restore();
+}
+
+/**
+ * Interactive Tap-to-Collect Floor Drops (Golden VIP Tips, Neon Hype Stars & VIP Mystery Diamonds).
+ */
+function drawInteractiveFloorDropPickups(
+  ctx: CanvasRenderingContext2D,
+  drops: FloorDropPickup[],
+  activeFloor: FloorLevel,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  t: number
+) {
+  for (let i = 0; i < drops.length; i++) {
+    const d = drops[i];
+    if (d.floor !== activeFloor) continue;
+
+    const spawnPop = Math.min(1, d.age / 0.22);
+    const bounceScale =
+      spawnPop < 1
+        ? 0.4 + Math.sin(spawnPop * Math.PI * 0.75) * 0.75
+        : 1 + Math.sin(t * 6.5 + d.bobPhase) * 0.08;
+    const floatZ = (11 + Math.sin(t * 5.2 + d.bobPhase) * 4.5) * scale;
+
+    const groundPt = isoToScreen(d.gridX, d.gridY, 1.2 * scale, originX, originY, tileW, tileH);
+    const tokenPt = isoToScreen(d.gridX, d.gridY, floatZ, originX, originY, tileW, tileH);
+
+    const primaryColor =
+      d.kind === 'VIP_DIAMOND'
+        ? '#e879f9'
+        : d.kind === 'HYPE_STAR'
+        ? '#22d3ee'
+        : '#facc15';
+    const rimColor =
+      d.kind === 'VIP_DIAMOND'
+        ? '#f0abfc'
+        : d.kind === 'HYPE_STAR'
+        ? '#67e8f9'
+        : '#fef08a';
+
+    ctx.save();
+
+    // 1. Pulsing ground target ring & beacon halo
+    const ringPulse = (t * 1.6 + d.bobPhase) % 1;
+    ctx.strokeStyle = hexToRgba(primaryColor, (1 - ringPulse) * 0.75);
+    ctx.lineWidth = 1.8 * scale;
+    ctx.beginPath();
+    ctx.ellipse(
+      groundPt.x,
+      groundPt.y,
+      (7 + ringPulse * 9) * scale,
+      (3.5 + ringPulse * 4.5) * scale,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+
+    ctx.fillStyle = hexToRgba(primaryColor, 0.26);
+    ctx.beginPath();
+    ctx.ellipse(groundPt.x, groundPt.y, 8.5 * scale, 4.2 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Vertical light pillar beam
+    const pillarGrad = ctx.createLinearGradient(groundPt.x, groundPt.y, tokenPt.x, tokenPt.y - 14 * scale);
+    pillarGrad.addColorStop(0, hexToRgba(primaryColor, 0.36));
+    pillarGrad.addColorStop(1, hexToRgba(primaryColor, 0));
+    ctx.fillStyle = pillarGrad;
+    ctx.beginPath();
+    ctx.moveTo(groundPt.x - 5.5 * scale, groundPt.y);
+    ctx.lineTo(groundPt.x + 5.5 * scale, groundPt.y);
+    ctx.lineTo(tokenPt.x + 3.2 * scale, tokenPt.y - 12 * scale);
+    ctx.lineTo(tokenPt.x - 3.2 * scale, tokenPt.y - 12 * scale);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Floating 3D Token Disc / Gem
+    const r = 10.5 * scale * bounceScale;
+    ctx.translate(tokenPt.x, tokenPt.y);
+
+    // Outer glow aura
+    const glowGrad = ctx.createRadialGradient(0, 0, r * 0.2, 0, 0, r * 1.75);
+    glowGrad.addColorStop(0, hexToRgba(primaryColor, 0.55));
+    glowGrad.addColorStop(1, hexToRgba(primaryColor, 0));
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.75, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (d.kind === 'VIP_DIAMOND') {
+      // Glowing 4-facet VIP Diamond
+      ctx.fillStyle = '#c026d3';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6 * scale;
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 1.08);
+      ctx.lineTo(r * 0.95, 0);
+      ctx.lineTo(0, r * 1.08);
+      ctx.lineTo(-r * 0.95, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#f5d0fe';
+      ctx.beginPath();
+      ctx.moveTo(0, -r * 0.65);
+      ctx.lineTo(r * 0.48, 0);
+      ctx.lineTo(0, r * 0.65);
+      ctx.lineTo(-r * 0.48, 0);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // 3D Golden Coin or Cyan Hype Star badge
+      ctx.fillStyle = d.kind === 'HYPE_STAR' ? '#0891b2' : '#ca8a04';
+      ctx.beginPath();
+      ctx.arc(0, 1.8 * scale, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      const coinGrad = ctx.createLinearGradient(-r, -r, r, r);
+      coinGrad.addColorStop(0, rimColor);
+      coinGrad.addColorStop(0.5, primaryColor);
+      coinGrad.addColorStop(1, d.kind === 'HYPE_STAR' ? '#06b6d4' : '#eab308');
+
+      ctx.fillStyle = coinGrad;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5 * scale;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = `900 ${Math.max(9, Math.round(10.5 * scale))}px "Outfit", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#090518';
+      ctx.fillText(d.kind === 'HYPE_STAR' ? '⚡' : '$', 0, 0.5 * scale);
+    }
+
+    // Tiny "TAP!" micro-tag when freshly spawned
+    if (d.age < 2.4) {
+      const tagY = -r - 8 * scale;
+      ctx.font = `900 ${Math.max(7, Math.round(7.8 * scale))}px "Outfit", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#090518';
+      ctx.fillText('TAP!', 1, tagY + 1);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('TAP!', 0, tagY);
+    }
+
+    ctx.restore();
+  }
+}
+
+/**
+ * On-Canvas Hype Combo Streak & Fever Multiplier Banner (renders when combo.count >= 2).
+ */
+function drawHypeComboStreakOverlay(
+  ctx: CanvasRenderingContext2D,
+  combo: HypeComboState,
+  viewportWidth: number,
+  scale: number,
+  t: number
+) {
+  if (combo.count < 2 || combo.timer <= 0) return;
+
+  const mult = Math.min(5, combo.count);
+  const isFever = mult >= 5;
+  const popBoost = combo.popAge < 0.25 ? Math.sin((combo.popAge / 0.25) * Math.PI) * 0.16 : 0;
+  const uiScale = Math.max(0.85, Math.min(1.15, scale)) * (1 + popBoost);
+
+  const badgeW = 194 * uiScale;
+  const badgeH = 44 * uiScale;
+  const x = viewportWidth * 0.5 - badgeW * 0.5;
+  const y = 74;
+
+  const accentHex = isFever
+    ? '#f43f5e'
+    : mult >= 4
+    ? '#e879f9'
+    : mult >= 3
+    ? '#facc15'
+    : '#22d3ee';
+
+  ctx.save();
+
+  // Outer neon glow
+  ctx.shadowColor = accentHex;
+  ctx.shadowBlur = (12 + Math.sin(t * 10) * 4) * uiScale;
+
+  const bgGrad = ctx.createLinearGradient(x, y, x + badgeW, y + badgeH);
+  bgGrad.addColorStop(0, 'rgba(13, 7, 34, 0.94)');
+  bgGrad.addColorStop(0.5, 'rgba(30, 14, 64, 0.94)');
+  bgGrad.addColorStop(1, 'rgba(13, 7, 34, 0.94)');
+
+  fillStrokeRoundedRect(
+    ctx,
+    x,
+    y,
+    badgeW,
+    badgeH,
+    12 * uiScale,
+    bgGrad,
+    accentHex,
+    2.2 * uiScale
+  );
+  ctx.shadowBlur = 0;
+
+  // Multiplier badge title
+  const titleText = isFever
+    ? `🔥 x${mult} FEVER COMBO!`
+    : `⚡ x${mult} HYPE COMBO!`;
+  ctx.font = `900 ${Math.max(11, Math.round(13.5 * uiScale))}px "Outfit", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(titleText, x + badgeW * 0.5, y + 14.5 * uiScale);
+
+  // Subtitle reward readout
+  ctx.font = `800 ${Math.max(8, Math.round(9.5 * uiScale))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = accentHex;
+  ctx.fillText(
+    combo.lastRewardText || `${combo.count} STREAK • TAP DROPS!`,
+    x + badgeW * 0.5,
+    y + 27.5 * uiScale
+  );
+
+  // Remaining combo timer progress bar
+  const barPad = 12 * uiScale;
+  const barW = badgeW - barPad * 2;
+  const barH = 4.5 * uiScale;
+  const barX = x + barPad;
+  const barY = y + badgeH - 8.5 * uiScale;
+  const ratio = Math.max(0, Math.min(1, combo.timer / Math.max(0.1, combo.maxTimer)));
+
+  fillStrokeRoundedRect(
+    ctx,
+    barX,
+    barY,
+    barW,
+    barH,
+    2.2 * uiScale,
+    'rgba(15, 23, 42, 0.9)'
+  );
+  if (ratio > 0.01) {
+    fillStrokeRoundedRect(
+      ctx,
+      barX,
+      barY,
+      barW * ratio,
+      barH,
+      2.2 * uiScale,
+      accentHex
+    );
+  }
+
+  ctx.restore();
+}
+
+interface SyncToBeatDanceSequenceState {
+  groupId: string;
+  floor: FloorLevel;
+  centerGx: number;
+  centerGy: number;
+  move: DancerMoveVariant;
+  pattern: 'CIRCLE_GROOVE' | 'LINE_SHUFFLE' | 'BOUNCE_WAVE';
+  crewSize: number;
+  timer: number;
+  maxTimer: number;
+  lastPulseStep: number;
+}
+
+/**
+ * Renders the beat-pulsing 'Sync-to-Beat' Dance Floor Formation Ring, rhythmic laser tethers
+ * connecting the 5+ synchronized dancers, and a glowing isometric crew badge while a
+ * synchronized group dance sequence is active.
+ */
+function drawSyncToBeatDanceFloorRing(
+  ctx: CanvasRenderingContext2D,
+  seq: SyncToBeatDanceSequenceState | null,
+  guests: GuestAgent[],
+  activeFloor: FloorLevel,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  t: number,
+  sequencer: RhythmicLightingSequencerState,
+  moodProfile: ClubMoodLightingProfile
+) {
+  if (!seq || seq.floor !== activeFloor || seq.timer <= 0) return;
+
+  const syncedDancers = guests.filter(
+    (g) =>
+      g.floor === activeFloor &&
+      g.groupDanceId === seq.groupId &&
+      (g.groupDanceTimer ?? 0) > 0 &&
+      (g.state === 'DANCING' || g.state === 'DANCER_MOVES')
+  );
+  if (syncedDancers.length < 3) return;
+
+  const centerPt = isoToScreen(
+    seq.centerGx,
+    seq.centerGy,
+    1.5 * scale,
+    originX,
+    originY,
+    tileW,
+    tileH
+  );
+
+  const primaryHex = moodProfile.primaryHex || '#22d3ee';
+  const secondaryHex = moodProfile.secondaryHex || '#e879f9';
+  const fadeAlpha =
+    Math.min(1, (seq.maxTimer - seq.timer + 0.15) / 0.4) *
+    Math.min(1, seq.timer / 1.1);
+  const kickBoost = sequencer.kickPeak * 0.45 + sequencer.bassPeak * 0.25;
+
+  ctx.save();
+  const prevComp = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'screen';
+
+  // 1. Beat-pulsing isometric radial formation aura on the dance floor
+  const rx = (56 + kickBoost * 24) * scale;
+  const ry = rx * 0.5;
+  const auraGrad = ctx.createRadialGradient(
+    centerPt.x,
+    centerPt.y,
+    6 * scale,
+    centerPt.x,
+    centerPt.y,
+    rx
+  );
+  auraGrad.addColorStop(0, hexToRgba(primaryHex, 0.26 * fadeAlpha));
+  auraGrad.addColorStop(0.6, hexToRgba(secondaryHex, 0.16 * fadeAlpha));
+  auraGrad.addColorStop(1, hexToRgba(secondaryHex, 0));
+  ctx.fillStyle = auraGrad;
+  ctx.beginPath();
+  ctx.ellipse(centerPt.x, centerPt.y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // 2. Rotating dashed outer Sync-to-Beat formation ring
+  ctx.save();
+  ctx.translate(centerPt.x, centerPt.y);
+  ctx.scale(1, 0.5);
+  ctx.rotate(t * 1.45);
+  ctx.strokeStyle = hexToRgba(primaryHex, (0.55 + kickBoost * 0.4) * fadeAlpha);
+  ctx.lineWidth = (2.4 + sequencer.kickPeak * 1.4) * scale;
+  ctx.setLineDash([10 * scale, 6 * scale]);
+  ctx.beginPath();
+  ctx.arc(0, 0, (46 + sequencer.kickPeak * 10) * scale, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // 3. Glowing beat-synced floor tethers connecting each synchronized dancer to the formation center
+  for (let i = 0; i < syncedDancers.length; i++) {
+    const d = syncedDancers[i];
+    const dPt = isoToScreen(
+      d.gridX,
+      d.gridY,
+      1.5 * scale,
+      originX,
+      originY,
+      tileW,
+      tileH
+    );
+
+    const lineGrad = ctx.createLinearGradient(centerPt.x, centerPt.y, dPt.x, dPt.y);
+    lineGrad.addColorStop(0, hexToRgba(primaryHex, (0.35 + kickBoost * 0.35) * fadeAlpha));
+    lineGrad.addColorStop(1, hexToRgba(secondaryHex, (0.55 + kickBoost * 0.35) * fadeAlpha));
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = (1.8 + sequencer.kickPeak * 1.1) * scale;
+    ctx.beginPath();
+    ctx.moveTo(centerPt.x, centerPt.y);
+    ctx.lineTo(dPt.x, dPt.y);
+    ctx.stroke();
+  }
+
+  ctx.globalCompositeOperation = prevComp;
+
+  // 4. Compact 'SYNC-TO-BEAT' pill callout on the dance floor edge during the opening 4.5s
+  const elapsed = seq.maxTimer - seq.timer;
+  if (elapsed < 4.8) {
+    const badgeAlpha =
+      Math.min(1, elapsed / 0.25) * Math.min(1, (4.8 - elapsed) / 0.8);
+    const pillScale = scale * (1 + sequencer.kickPeak * 0.08);
+    const label = `🎵 SYNC-TO-BEAT • ${Math.max(5, syncedDancers.length)}x CREW`;
+    ctx.save();
+    ctx.globalAlpha = badgeAlpha;
+    ctx.font = `900 ${Math.max(9, Math.round(10.5 * pillScale))}px "Outfit", sans-serif`;
+    const textW = ctx.measureText(label).width;
+    const pillW = textW + 18 * pillScale;
+    const pillH = 20 * pillScale;
+    const px = centerPt.x - pillW * 0.5;
+    const py = centerPt.y + 18 * scale;
+
+    fillStrokeRoundedRect(
+      ctx,
+      px,
+      py,
+      pillW,
+      pillH,
+      pillH * 0.5,
+      'rgba(13, 7, 34, 0.92)',
+      primaryHex,
+      1.8 * pillScale
+    );
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(label, centerPt.x, py + pillH * 0.52);
+    ctx.restore();
+  }
+
+  ctx.restore();
+}
+
 export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
   isPlaying,
   activeFloor,
@@ -1067,8 +1639,20 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
   const partyCelebrationTimerRef = useRef<number>(0);
   const partyRainEmitAccRef = useRef<number>(0);
   const prevPartyTickRef = useRef<number>(partyTriggerTick);
+  const floorDropsRef = useRef<FloorDropPickup[]>([]);
+  const floorDropSpawnAccRef = useRef<number>(1.8);
+  const hypeComboRef = useRef<HypeComboState>({
+    count: 0,
+    timer: 0,
+    maxTimer: 4.8,
+    popAge: 1,
+    lastRewardText: '',
+  });
   const bassDropRipplesRef = useRef<BassDropRippleWave[]>([]);
   const prevHypeSegmentsRef = useRef<number>(clubMetrics.hypeSegments);
+  const syncDanceCooldownRef = useRef<number>(2.4);
+  const triggeredSyncGroupIdsRef = useRef<Set<string>>(new Set());
+  const activeSyncBeatSequenceRef = useRef<SyncToBeatDanceSequenceState | null>(null);
   const itemSnapAnimRef = useRef<
     Map<
       string,
@@ -1652,6 +2236,102 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           age: 0,
           maxAge: isBubble ? 1.15 + Math.random() * 0.55 : 0.95 + Math.random() * 0.5,
         });
+      }
+    };
+
+    const collectFloorDrop = (drop: FloorDropPickup, isManualTap: boolean) => {
+      const props = latestPropsRef.current;
+      const combo = hypeComboRef.current;
+
+      if (isManualTap) {
+        combo.count = combo.timer > 0 ? combo.count + 1 : 1;
+        combo.maxTimer = 5.0;
+        combo.timer = combo.maxTimer;
+        combo.popAge = 0;
+      }
+
+      const mult = isManualTap ? Math.min(5, Math.max(1, combo.count)) : 1;
+      const earnedCash = Math.round(drop.baseCash * mult);
+      const earnedXp = Math.round(drop.baseXp * mult);
+
+      pendingCashDelta += earnedCash;
+      pendingXpDelta += earnedXp;
+
+      const labelPrefix =
+        drop.kind === 'VIP_DIAMOND'
+          ? '💎 VIP GEM'
+          : drop.kind === 'HYPE_STAR'
+          ? '⚡ HYPE'
+          : '💰 TIP';
+      const multTag = mult >= 2 ? ` x${mult}!` : '';
+      const popupText = `${labelPrefix} +$${earnedCash}${multTag}`;
+
+      if (isManualTap) {
+        combo.lastRewardText = `+$${earnedCash} CASH • +${earnedXp} XP`;
+      }
+
+      if (floatingTextsRef.current.length < 32) {
+        floatingTextsRef.current.push({
+          id: `ft_drop_${performance.now()}_${Math.random()}`,
+          text: popupText,
+          gridX: drop.gridX,
+          gridY: drop.gridY,
+          floor: drop.floor,
+          color:
+            drop.kind === 'VIP_DIAMOND'
+              ? '#f0abfc'
+              : drop.kind === 'HYPE_STAR'
+              ? '#22d3ee'
+              : '#fde047',
+          age: 0,
+        });
+      }
+
+      // Celebratory sparkle burst when collected
+      const pList = partyParticlesRef.current;
+      const burstCount = isManualTap ? 14 : 5;
+      for (let k = 0; k < burstCount; k++) {
+        if (pList.length >= 260) pList.shift();
+        const angle = (k / burstCount) * Math.PI * 2 + Math.random() * 0.4;
+        const spd = 0.8 + Math.random() * 1.9;
+        pList.push({
+          floor: drop.floor,
+          gridX: drop.gridX,
+          gridY: drop.gridY,
+          z: 10 + Math.random() * 8,
+          vx: Math.cos(angle) * spd * 18,
+          vy: Math.sin(angle) * spd * 14,
+          vz: 24 + Math.random() * 34,
+          offsetX: 0,
+          offsetY: 0,
+          kind: k % 2 === 0 ? 'DIAMOND_GLITTER' : 'FOIL_CONFETTI',
+          color:
+            drop.kind === 'VIP_DIAMOND'
+              ? '#e879f9'
+              : drop.kind === 'HYPE_STAR'
+              ? '#22d3ee'
+              : '#facc15',
+          secondaryColor: '#ffffff',
+          size: 3.2 + Math.random() * 2.2,
+          rotation: Math.random() * Math.PI * 2,
+          rotationSpeed: (Math.random() - 0.5) * 14,
+          tiltPhase: Math.random() * Math.PI * 2,
+          tiltSpeed: 7 + Math.random() * 7,
+          swayPhase: Math.random() * Math.PI * 2,
+          swaySpeed: 4 + Math.random() * 4,
+          twinklePhase: Math.random() * Math.PI * 2,
+          twinkleSpeed: 8 + Math.random() * 6,
+          age: 0,
+          maxAge: 0.85 + Math.random() * 0.45,
+        });
+      }
+
+      if (props.onEarnRevenue && (pendingCashDelta >= 15 || isManualTap)) {
+        const cashToSend = pendingCashDelta;
+        const xpToSend = pendingXpDelta;
+        pendingCashDelta = 0;
+        pendingXpDelta = 0;
+        props.onEarnRevenue(cashToSend, xpToSend);
       }
     };
 
@@ -2346,6 +3026,352 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         }
       }
 
+      // =======================================================================
+      // 'SYNC-TO-BEAT' DANCE FLOOR CONFETTI BLAST (Triggers whenever 5+ guests
+      // begin a synchronized dance sequence on the dance floor!)
+      // =======================================================================
+      const activeMood = getClubMoodLightingProfile(props.activeGenre);
+      const syncPalette = [
+        activeMood.primaryHex || '#22d3ee',
+        activeMood.secondaryHex || '#e879f9',
+        activeMood.tertiaryHex || '#4ade80',
+        '#facc15',
+        '#ffffff',
+        '#38bdf8',
+        '#f472b6',
+      ];
+
+      const spawnSyncToBeatConfettiBlast = (
+        targetFloor: FloorLevel,
+        centerGx: number,
+        centerGy: number,
+        crewDancers: GuestAgent[],
+        isOpeningBlast: boolean
+      ) => {
+        const list = partyParticlesRef.current;
+        const maxPartyParticles =
+          props.isEcoMode || isCoarsePointerDevice ? 140 : 250;
+        const count = isOpeningBlast
+          ? props.isEcoMode || isCoarsePointerDevice
+            ? 46
+            : 84
+          : props.isEcoMode || isCoarsePointerDevice
+          ? 10
+          : 18;
+
+        for (let k = 0; k < count; k++) {
+          if (list.length >= maxPartyParticles) {
+            list.shift();
+          }
+          const roll = Math.random();
+          const kind: PartyCelebrationParticle['kind'] =
+            roll < 0.46
+              ? 'FOIL_CONFETTI'
+              : roll < 0.78
+              ? 'DIAMOND_GLITTER'
+              : roll < 0.92
+              ? 'RIBBON_STREAMER'
+              : 'FLOOR_SPARKLE';
+
+          // Alternate eruption points between the synchronized group centroid and each of the 5+ dancers' tiles
+          const useDancerAnchor = crewDancers.length > 0 && k % 2 === 0;
+          const anchorDancer = useDancerAnchor
+            ? crewDancers[k % crewDancers.length]
+            : null;
+          const baseGx = anchorDancer ? anchorDancer.gridX : centerGx;
+          const baseGy = anchorDancer ? anchorDancer.gridY : centerGy;
+
+          const gx = baseGx + (Math.random() - 0.5) * (useDancerAnchor ? 0.95 : 1.85);
+          const gy = baseGy + (Math.random() - 0.5) * (useDancerAnchor ? 0.95 : 1.85);
+
+          let startZ = 12 + Math.random() * 24;
+          const burstAngle = Math.random() * Math.PI * 2;
+          const burstSpeed = (isOpeningBlast ? 18 : 12) + Math.random() * (isOpeningBlast ? 44 : 26);
+          let vx = Math.cos(burstAngle) * burstSpeed;
+          let vy = Math.sin(burstAngle) * burstSpeed * 0.55;
+          // Upward beat-locked fountain eruption from the dance floor tiles!
+          let vz = (isOpeningBlast ? 48 : 36) + Math.random() * (isOpeningBlast ? 46 : 30);
+
+          if (kind === 'FLOOR_SPARKLE') {
+            startZ = Math.random() * 3.5;
+            vx = 0;
+            vy = 0;
+            vz = 0;
+          }
+
+          const color = syncPalette[k % syncPalette.length];
+          const secondaryColor = syncPalette[(k + 2) % syncPalette.length];
+
+          list.push({
+            floor: targetFloor,
+            gridX: Math.max(0.55, Math.min(8.85, gx)),
+            gridY: Math.max(0.55, Math.min(8.85, gy)),
+            z: startZ,
+            vx,
+            vy,
+            vz,
+            offsetX: (Math.random() - 0.5) * 10,
+            offsetY: (Math.random() - 0.5) * 6,
+            kind,
+            color,
+            secondaryColor,
+            size:
+              kind === 'DIAMOND_GLITTER'
+                ? 4.4 + Math.random() * 3.6
+                : kind === 'RIBBON_STREAMER'
+                ? 5.6 + Math.random() * 3.4
+                : kind === 'FLOOR_SPARKLE'
+                ? 4.0 + Math.random() * 3.0
+                : 3.5 + Math.random() * 2.8,
+            rotation: Math.random() * Math.PI * 2,
+            rotationSpeed: (Math.random() - 0.5) * 13,
+            tiltPhase: Math.random() * Math.PI * 2,
+            tiltSpeed: 5.5 + Math.random() * 7,
+            swayPhase: Math.random() * Math.PI * 2,
+            swaySpeed: 3.8 + Math.random() * 4.5,
+            twinklePhase: Math.random() * Math.PI * 2,
+            twinkleSpeed: 9 + Math.random() * 10,
+            age: 0,
+            maxAge:
+              kind === 'FLOOR_SPARKLE'
+                ? 1.0 + Math.random() * 0.8
+                : 2.3 + Math.random() * 1.7,
+          });
+        }
+
+        if (isOpeningBlast) {
+          for (let i = 0; i < crewDancers.length; i++) {
+            spawnParticlesAboveDancer(crewDancers[i], 6);
+          }
+
+          // Trigger a beat-synced dance floor shockwave ripple from the synchronized group center
+          const ripples = bassDropRipplesRef.current;
+          if (ripples.length >= 4) ripples.shift();
+          ripples.push({
+            id: `sync_beat_ripple_${performance.now()}`,
+            floor: targetFloor,
+            originGx: centerGx,
+            originGy: centerGy,
+            age: 0,
+            maxAge: 2.05,
+            radius: 0.2,
+            maxRadius: 9.8,
+            primaryColor: activeMood.primaryHex || '#22d3ee',
+            secondaryColor: activeMood.secondaryHex || '#e879f9',
+            reactedGuestIds: new Set<string>(crewDancers.map((d) => d.id)),
+          });
+
+          if (fts.length < 18) {
+            fts.push({
+              id: `ft_sync_blast_${performance.now()}`,
+              text: `🎉 SYNC-TO-BEAT! ${crewDancers.length}x DANCE CREW BLAST!`,
+              floor: targetFloor,
+              gridX: centerGx,
+              gridY: Math.max(1.2, centerGy - 0.35),
+              color: '#4ade80',
+              age: 0,
+            });
+          }
+        }
+      };
+
+      // 1. Check if an external or newly formed 5+ guest groupDanceId just started on the active floor
+      const activeGroupBuckets = new Map<string, GuestAgent[]>();
+      for (let i = 0; i < guests.length; i++) {
+        const g = guests[i];
+        if (
+          g.floor === props.activeFloor &&
+          !isExteriorGuestState(g.state) &&
+          g.groupDanceId &&
+          (g.groupDanceTimer ?? 0) > 0
+        ) {
+          const bucket = activeGroupBuckets.get(g.groupDanceId) || [];
+          bucket.push(g);
+          activeGroupBuckets.set(g.groupDanceId, bucket);
+        }
+      }
+      activeGroupBuckets.forEach((crewList, gId) => {
+        if (crewList.length >= 5 && !triggeredSyncGroupIdsRef.current.has(gId)) {
+          triggeredSyncGroupIdsRef.current.add(gId);
+          let sumX = 0;
+          let sumY = 0;
+          for (let i = 0; i < crewList.length; i++) {
+            sumX += crewList[i].gridX;
+            sumY += crewList[i].gridY;
+          }
+          const cx = sumX / crewList.length;
+          const cy = sumY / crewList.length;
+          const syncMove = crewList[0].danceMove || 'HANDS_UP_EUPHORIA';
+          const syncPattern = crewList[0].groupDancePattern || 'CIRCLE_GROOVE';
+          const dur = crewList[0].groupDanceTimer || 9.0;
+
+          activeSyncBeatSequenceRef.current = {
+            groupId: gId,
+            floor: props.activeFloor,
+            centerGx: cx,
+            centerGy: cy,
+            move: syncMove,
+            pattern: syncPattern,
+            crewSize: crewList.length,
+            timer: dur,
+            maxTimer: dur,
+            lastPulseStep: soundEngine.getCurrentStep(),
+          };
+          spawnSyncToBeatConfettiBlast(props.activeFloor, cx, cy, crewList, true);
+        }
+      });
+
+      // 2. Autonomous 5+ Guest Synchronized Dance Sequence Choreographer (locks 5+ floor dancers into unison on the beat!)
+      syncDanceCooldownRef.current = Math.max(0, syncDanceCooldownRef.current - dt);
+      if (activeSyncBeatSequenceRef.current) {
+        const seq = activeSyncBeatSequenceRef.current;
+        seq.timer = Math.max(0, seq.timer - dt);
+        const curStep = soundEngine.getCurrentStep();
+        const elapsed = seq.maxTimer - seq.timer;
+        // Fire beat-locked follow-up confetti micro-bursts on 4-step downbeats during the first 4.2s of the synchronized sequence
+        if (
+          elapsed > 0.35 &&
+          elapsed < 4.2 &&
+          curStep % 4 === 0 &&
+          curStep !== seq.lastPulseStep
+        ) {
+          seq.lastPulseStep = curStep;
+          const activeCrew = guests.filter(
+            (g) => g.floor === seq.floor && g.groupDanceId === seq.groupId
+          );
+          if (activeCrew.length >= 5) {
+            spawnSyncToBeatConfettiBlast(
+              seq.floor,
+              seq.centerGx,
+              seq.centerGy,
+              activeCrew,
+              false
+            );
+          }
+        }
+        if (seq.timer <= 0) {
+          activeSyncBeatSequenceRef.current = null;
+        }
+      }
+
+      if (
+        syncDanceCooldownRef.current <= 0 &&
+        (!activeSyncBeatSequenceRef.current || activeSyncBeatSequenceRef.current.timer <= 0)
+      ) {
+        const readyDancers = guests.filter(
+          (g) =>
+            g.floor === props.activeFloor &&
+            !isExteriorGuestState(g.state) &&
+            g.path.length === 0 &&
+            (g.state === 'DANCING' || g.state === 'DANCER_MOVES') &&
+            (!g.groupDanceId || (g.groupDanceTimer ?? 0) <= 0)
+        );
+
+        if (readyDancers.length >= 5) {
+          const livePeaks = soundEngine.getLiveAudioPeakLevels();
+          const curStep = soundEngine.getCurrentStep();
+          const isBeatCrest =
+            livePeaks.isKickHit || livePeaks.kickPeak >= 0.38 || curStep % 4 === 0;
+
+          if (isBeatCrest) {
+            const syncCrew = readyDancers.slice(0, Math.min(8, readyDancers.length));
+            let sumX = 0;
+            let sumY = 0;
+            for (let i = 0; i < syncCrew.length; i++) {
+              sumX += syncCrew[i].gridX;
+              sumY += syncCrew[i].gridY;
+            }
+            const centerGx = sumX / syncCrew.length;
+            const centerGy = sumY / syncCrew.length;
+
+            const syncMoves: DancerMoveVariant[] = [
+              'HANDS_UP_EUPHORIA',
+              'SHUFFLE_STEP',
+              'CYBER_JUMP',
+              'DISCO_POINT',
+              'FIST_PUMP',
+              'HOUSE_JACK',
+            ];
+            const syncPatterns: Array<'CIRCLE_GROOVE' | 'LINE_SHUFFLE' | 'BOUNCE_WAVE'> = [
+              'CIRCLE_GROOVE',
+              'LINE_SHUFFLE',
+              'BOUNCE_WAVE',
+            ];
+            const chosenMove =
+              syncMoves[Math.floor(Math.random() * syncMoves.length)];
+            const chosenPattern =
+              syncPatterns[Math.floor(Math.random() * syncPatterns.length)];
+            const groupId = `sync_beat_${Date.now()}`;
+            const syncDuration = 8.8;
+
+            for (let i = 0; i < syncCrew.length; i++) {
+              const d = syncCrew[i];
+              d.state = 'DANCER_MOVES';
+              d.groupDanceId = groupId;
+              d.groupDanceTimer = syncDuration;
+              d.groupDanceCenter = { x: centerGx, y: centerGy };
+              d.groupDanceSlotIndex = i;
+              d.groupDanceSize = syncCrew.length;
+              d.groupDancePattern = chosenPattern;
+              d.prevDanceMove = d.danceMove || chosenMove;
+              d.danceMove = chosenMove;
+              d.danceTransitionProgress = 0;
+              d.danceMoveTimer = syncDuration;
+              d.danceTempoMul = 1.0;
+              d.danceEnergy = 1.24;
+              d.danceAsymmetry = 1;
+              d.dancePhaseOffset =
+                chosenPattern === 'BOUNCE_WAVE' ? i * 0.32 : 0;
+              d.stateTimer = Math.max(d.stateTimer, syncDuration + 1.5);
+              d.hype = Math.min(100, d.hype + 14);
+              d.bubble = d.isCelebrity
+                ? 'VIP_CROWN'
+                : i % 2 === 0
+                ? 'SPARKLE'
+                : 'MUSIC';
+              d.bubbleTimer = 5.0;
+
+              // Orient dancer toward the group formation center or DJ stage
+              const dx = centerGx - d.gridX;
+              const dy = centerGy - d.gridY;
+              if (Math.hypot(dx, dy) > 0.35) {
+                if (Math.abs(dx) >= Math.abs(dy)) {
+                  d.facingDir = dx >= 0 ? 'SE' : 'NW';
+                } else {
+                  d.facingDir = dy >= 0 ? 'SW' : 'NE';
+                }
+              }
+            }
+
+            syncCrew[0].chatText = `SYNC-TO-BEAT!! ${syncCrew.length}x CREW LOCKED IN! 🕺💃🎉`;
+            syncCrew[0].chatTimer = 5.5;
+
+            triggeredSyncGroupIdsRef.current.add(groupId);
+            syncDanceCooldownRef.current = 12.5;
+            activeSyncBeatSequenceRef.current = {
+              groupId,
+              floor: props.activeFloor,
+              centerGx,
+              centerGy,
+              move: chosenMove,
+              pattern: chosenPattern,
+              crewSize: syncCrew.length,
+              timer: syncDuration,
+              maxTimer: syncDuration,
+              lastPulseStep: curStep,
+            };
+
+            spawnSyncToBeatConfettiBlast(
+              props.activeFloor,
+              centerGx,
+              centerGy,
+              syncCrew,
+              true
+            );
+          }
+        }
+      }
+
       // Update 60fps 3D Physics for all Party Confetti, Glitter & Streamers across the club floor
       const partyParticles = partyParticlesRef.current;
       for (let i = partyParticles.length - 1; i >= 0; i--) {
@@ -2621,6 +3647,94 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           }
         }
 
+        // State-based Social Interaction ('HIGH_FIVE' & 'HANDSHAKE') Frame Updates between nearby club guests
+        if ((guest.socialInteractionCooldown ?? 0) > 0) {
+          guest.socialInteractionCooldown = Math.max(
+            0,
+            (guest.socialInteractionCooldown ?? 0) - dt
+          );
+        }
+        if (guest.socialInteractionType && (guest.socialInteractionTimer ?? 0) > 0) {
+          guest.socialInteractionTimer = Math.max(
+            0,
+            (guest.socialInteractionTimer ?? 0) - dt
+          );
+          if (guest.socialInteractionTimer <= 0) {
+            guest.socialInteractionType = undefined;
+            guest.socialInteractionPartnerId = undefined;
+            guest.socialInteractionPartnerName = undefined;
+            guest.socialInteractionDuration = undefined;
+            guest.socialPartnerScreenDir = undefined;
+            guest.socialPartnerGridCoord = undefined;
+          }
+        } else if (
+          !isExteriorGuestState(guest.state) &&
+          guest.state !== 'CLIMBING_STAIRS' &&
+          guest.state !== 'DESCENDING_STAIRS' &&
+          (guest.socialInteractionCooldown ?? 0) <= 0
+        ) {
+          // Look for a nearby interior guest on the same floor to share a spontaneous High-Five or Handshake
+          for (let oIdx = 0; oIdx < guests.length; oIdx++) {
+            const other = guests[oIdx];
+            if (
+              other.id === guest.id ||
+              other.floor !== guest.floor ||
+              isExteriorGuestState(other.state) ||
+              other.state === 'CLIMBING_STAIRS' ||
+              other.state === 'DESCENDING_STAIRS' ||
+              other.socialInteractionType ||
+              (other.socialInteractionCooldown ?? 0) > 0
+            ) {
+              continue;
+            }
+            const socialDist = Math.hypot(
+              other.gridX - guest.gridX,
+              other.gridY - guest.gridY
+            );
+            if (socialDist >= 0.35 && socialDist <= 1.88) {
+              const bothDancing =
+                (guest.state === 'DANCING' || guest.state === 'DANCER_MOVES') &&
+                (other.state === 'DANCING' || other.state === 'DANCER_MOVES');
+              const triggerChance = (bothDancing ? 0.58 : 0.38) * dt;
+              if (Math.random() < triggerChance) {
+                const highFiveProb =
+                  bothDancing || guest.hype >= 90 || other.hype >= 90 ? 0.58 : 0.36;
+                const kind: 'HIGH_FIVE' | 'HANDSHAKE' =
+                  Math.random() < highFiveProb ? 'HIGH_FIVE' : 'HANDSHAKE';
+                const dur = kind === 'HIGH_FIVE' ? 1.85 : 2.15;
+                const cooldown = 7.5 + Math.random() * 4.5;
+
+                // Determine isometric screen-X direction so each sprite reaches their nearest arm toward their partner
+                const guestIsoX = guest.gridX - guest.gridY;
+                const otherIsoX = other.gridX - other.gridY;
+                const dirForGuest: -1 | 1 = otherIsoX >= guestIsoX ? 1 : -1;
+                const dirForOther: -1 | 1 = dirForGuest === 1 ? -1 : 1;
+
+                guest.socialInteractionType = kind;
+                guest.socialInteractionPartnerId = other.id;
+                guest.socialInteractionPartnerName = other.name;
+                guest.socialInteractionTimer = dur;
+                guest.socialInteractionDuration = dur;
+                guest.socialInteractionCooldown = cooldown;
+                guest.socialPartnerScreenDir = dirForGuest;
+                guest.socialPartnerGridCoord = { x: other.gridX, y: other.gridY };
+                guest.hype = Math.min(100, guest.hype + 5);
+
+                other.socialInteractionType = kind;
+                other.socialInteractionPartnerId = guest.id;
+                other.socialInteractionPartnerName = guest.name;
+                other.socialInteractionTimer = dur;
+                other.socialInteractionDuration = dur;
+                other.socialInteractionCooldown = cooldown;
+                other.socialPartnerScreenDir = dirForOther;
+                other.socialPartnerGridCoord = { x: guest.gridX, y: guest.gridY };
+                other.hype = Math.min(100, other.hype + 5);
+                break;
+              }
+            }
+          }
+        }
+
         // Autonomous AI Club Dance Choreographer (individualized moves, smooth crossfade blending, social partner facing & anti-duplication)
         if (guest.state === 'DANCER_MOVES' || guest.state === 'DANCING') {
           ensureAiDancerProfile(guest, guests, currentBpm, props.activeGenre);
@@ -2651,12 +3765,15 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             }
           }
 
-          if (guest.state === 'DANCING' && guest.stateTimer < 6.5) {
+          const isInSyncedCrew = Boolean(
+            guest.groupDanceId && (guest.groupDanceTimer ?? 0) > 0
+          );
+          if (guest.state === 'DANCING' && guest.stateTimer < 6.5 && !isInSyncedCrew) {
             guest.state = 'DANCER_MOVES';
             transitionDancerToNewAiMove(guest, guests, currentBpm, props.activeGenre);
             guest.danceMoveTimer = beatDurationSec * (5 + Math.floor(Math.random() * 5));
           }
-          if (guest.state === 'DANCER_MOVES') {
+          if (guest.state === 'DANCER_MOVES' && !isInSyncedCrew) {
             guest.danceMoveTimer = (guest.danceMoveTimer ?? beatDurationSec * 7) - dt;
             if (guest.danceMoveTimer <= 0) {
               transitionDancerToNewAiMove(guest, guests, currentBpm, props.activeGenre);
@@ -2949,11 +4066,20 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
                 age: 0,
               });
             }
-            if (guest.state === 'DANCING' || (danceTiles.length > 0 && Math.random() < 0.25)) {
+            const activeFloorDancerCount = guests.filter(
+              (g) =>
+                g.floor === guest.floor &&
+                (g.state === 'DANCING' || g.state === 'DANCER_MOVES')
+            ).length;
+            const stayDancingChance = activeFloorDancerCount <= 5 ? 0.72 : 0.35;
+            if (
+              guest.state === 'DANCING' ||
+              (danceTiles.length > 0 && Math.random() < stayDancingChance)
+            ) {
               guest.state = 'DANCER_MOVES';
               transitionDancerToNewAiMove(guest, guests, currentBpm, props.activeGenre);
               guest.danceMoveTimer = beatDurationSec * (5 + Math.floor(Math.random() * 6));
-              guest.stateTimer = 6.5 + Math.random() * 4.0;
+              guest.stateTimer = 7.0 + Math.random() * 4.5;
               guest.bubble = Math.random() < 0.5 ? 'MUSIC' : 'SPARKLE';
               guest.bubbleTimer = 4.0;
             } else {
@@ -3614,6 +4740,74 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         );
         props.onSpriteMoodListReport(moodList);
       }
+
+      // 2E. INTERACTIVE FLOOR DROP PICKUPS & HYPE COMBO TIMER (Addictive Tap/Sweep Dopamine Loop!)
+      const combo = hypeComboRef.current;
+      if (combo.timer > 0) {
+        combo.timer = Math.max(0, combo.timer - dt);
+        combo.popAge += dt;
+        if (combo.timer <= 0) {
+          combo.count = 0;
+        }
+      }
+
+      const drops = floorDropsRef.current;
+      for (let i = drops.length - 1; i >= 0; i--) {
+        const d = drops[i];
+        d.age += dt;
+        if (d.age >= d.maxAge) {
+          // Auto-collect at 1x base value when timer expires so the player never loses passive tips
+          collectFloorDrop(d, false);
+          drops.splice(i, 1);
+        }
+      }
+
+      floorDropSpawnAccRef.current += dt;
+      const activeFloorDrops = drops.filter((d) => d.floor === props.activeFloor);
+      const spawnInterval = partyCelebrationTimerRef.current > 0 ? 2.4 : 4.6;
+      if (floorDropSpawnAccRef.current >= spawnInterval && activeFloorDrops.length < 4) {
+        floorDropSpawnAccRef.current = 0;
+        const interiorGuests = guests.filter(
+          (g) =>
+            g.floor === props.activeFloor &&
+            !isExteriorGuestState(g.state) &&
+            g.gridX >= 0.8 &&
+            g.gridX <= 8.8 &&
+            g.gridY >= 0.8 &&
+            g.gridY <= 8.8
+        );
+        let spawnGx = 2.2 + Math.random() * 5.6;
+        let spawnGy = 2.2 + Math.random() * 5.6;
+        let isCelebSponsor = false;
+        if (interiorGuests.length > 0) {
+          const picked =
+            interiorGuests[Math.floor(Math.random() * interiorGuests.length)];
+          spawnGx = Math.max(0.85, Math.min(8.85, picked.gridX + (Math.random() - 0.5) * 0.7));
+          spawnGy = Math.max(0.85, Math.min(8.85, picked.gridY + (Math.random() - 0.5) * 0.7));
+          isCelebSponsor = Boolean(picked.isCelebrity || picked.isWhale);
+        }
+
+        const roll = Math.random();
+        const kind: FloorDropKind =
+          isCelebSponsor || roll < 0.18
+            ? 'VIP_DIAMOND'
+            : roll < 0.54
+            ? 'HYPE_STAR'
+            : 'GOLDEN_TIP';
+
+        drops.push({
+          id: `drop_${performance.now()}_${Math.random()}`,
+          floor: props.activeFloor,
+          gridX: spawnGx,
+          gridY: spawnGy,
+          kind,
+          baseCash: kind === 'VIP_DIAMOND' ? 55 : kind === 'HYPE_STAR' ? 30 : 22,
+          baseXp: kind === 'VIP_DIAMOND' ? 18 : kind === 'HYPE_STAR' ? 12 : 8,
+          age: 0,
+          maxAge: 11.5,
+          bobPhase: Math.random() * Math.PI * 2,
+        });
+      }
     };
 
     let cycleReportTimer = 0;
@@ -3680,7 +4874,25 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       ctx.save();
       ctx.scale(dpr, dpr);
 
-      // 1. DYNAMIC DAY/NIGHT SKY GRADIENT & ILLUSTRATED NEON SKYLINE
+      const activeBpm = props.clubBpm || 124;
+      const vibeThermometerRatio = Math.min(
+        1,
+        Math.max(
+          0.24,
+          ((props.clubMetrics?.totalHype || 120) + (props.clubMetrics?.totalVibe || 80)) / 360
+        )
+      );
+      const liveAudioPeaks = soundEngine.getLiveAudioPeakLevels();
+      const spectrumBands = soundEngine.getLiveSpectrumBands(24);
+      const sequencer = computeRhythmicLightingSequencer(
+        t,
+        activeBpm,
+        vibeThermometerRatio,
+        soundEngine.getCurrentStep(),
+        liveAudioPeaks
+      );
+
+      // 1. DYNAMIC DAY/NIGHT SKY GRADIENT, BACKGROUND MUSIC SPECTRUM VISUALIZER & ILLUSTRATED NEON SKYLINE
       const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
       skyGrad.addColorStop(0, cycle.skyTop);
       skyGrad.addColorStop(0.36, cycle.skyUpperMid);
@@ -3688,6 +4900,25 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       skyGrad.addColorStop(1, cycle.skyHorizon);
       ctx.fillStyle = skyGrad;
       ctx.fillRect(0, 0, width, height);
+
+      // 1A. DEEP SKY & HORIZON MUSIC SPECTRUM VISUALIZER LAYER (Sits behind skyline & nightclub)
+      drawBackgroundMusicSpectrumVisualizer(
+        ctx,
+        width,
+        height,
+        originX,
+        originY,
+        tileW,
+        tileH,
+        scale,
+        t,
+        sequencer,
+        liveAudioPeaks,
+        spectrumBands,
+        moodProfile,
+        'SKY',
+        props.isEcoMode
+      );
 
       drawIllustratedCitySkyline(ctx, originX, originY, scale, t);
 
@@ -3741,19 +4972,23 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         );
       }
 
-      const activeBpm = props.clubBpm || 124;
-      const vibeThermometerRatio = Math.min(
-        1,
-        Math.max(
-          0.24,
-          ((props.clubMetrics?.totalHype || 120) + (props.clubMetrics?.totalVibe || 80)) / 360
-        )
-      );
-      const sequencer = computeRhythmicLightingSequencer(
+      // 2C. BEHIND-CLUB ISOMETRIC SPECTRUM HALO & REAR WING EQUALIZER (Sits directly behind the isometric nightclub shell)
+      drawBackgroundMusicSpectrumVisualizer(
+        ctx,
+        width,
+        height,
+        originX,
+        originY,
+        tileW,
+        tileH,
+        scale,
         t,
-        activeBpm,
-        vibeThermometerRatio,
-        soundEngine.getCurrentStep()
+        sequencer,
+        liveAudioPeaks,
+        spectrumBands,
+        moodProfile,
+        'CLUB_BACKDROP',
+        props.isEcoMode
       );
 
       // 3. CLUB CUTAWAY WALLS, NEON STRIPS, SIGNS, TRUSSES & DISCO BALL (Shifted by Genre Mood Lighting Profile!)
@@ -3919,6 +5154,39 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           scale,
           t,
           'FLOOR'
+        );
+      }
+
+      // 4A-SYNC-BEAT: SYNCHRONIZED 5+ GUEST DANCE FLOOR FORMATION RING & BEAT TETHERS
+      if (activeSyncBeatSequenceRef.current) {
+        drawSyncToBeatDanceFloorRing(
+          ctx,
+          activeSyncBeatSequenceRef.current,
+          guestsRef.current,
+          props.activeFloor,
+          originX,
+          originY,
+          tileW,
+          tileH,
+          scale,
+          t,
+          sequencer,
+          moodProfile
+        );
+      }
+
+      // 4A-DROPS: INTERACTIVE TAP-TO-COLLECT GOLDEN TIPS, NEON HYPE STARS & VIP DIAMONDS ON THE CLUB FLOOR
+      if (floorDropsRef.current.length > 0) {
+        drawInteractiveFloorDropPickups(
+          ctx,
+          floorDropsRef.current,
+          props.activeFloor,
+          originX,
+          originY,
+          tileW,
+          tileH,
+          scale,
+          t
         );
       }
 
@@ -4261,7 +5529,8 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
                 scale,
                 t,
                 props.activeDrink,
-                moodProfile
+                moodProfile,
+                sequencer
               ),
           });
         }
@@ -4385,24 +5654,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         });
       }
 
-      // Foreground Red Carpet Entrance Archway Door & Neon Entry Sign (Floor 1)
-      if (props.activeFloor === 1) {
-        drawables.push({
-          zIndex: 0,
-          depth: DOOR_COORD.x + DOOR_COORD.y + 1.15,
-          draw: () =>
-            drawEntranceArchwayCutaway(
-              ctx,
-              originX,
-              streetOriginY,
-              tileW,
-              tileH,
-              scale,
-              isClubFullNow,
-              moodProfile
-            ),
-        });
-      }
+      // Clean open cutaway entrance threshold (floating archway door removed per user request)
 
       // Front Red Carpet Queueing Customers + Customers Walking From/Back To Their Parked Cars in the Parking Lot!
       const queueGuests = allGuests.filter((g) => isExteriorGuestState(g.state));
@@ -4678,23 +5930,73 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         );
       }
 
-      // 9. FLOATING CASH & HYPE TEXTS
+      // 8D. BEAT-SYNCED VOLUMETRIC STAGE LASER BEAMS & SPOTLIGHT CONES ACROSS THE DANCE FLOOR
+      if (!props.isEcoMode) {
+        drawClubVolumetricLaserBeams(
+          ctx,
+          originX,
+          originY,
+          tileW,
+          tileH,
+          scale,
+          t,
+          sequencer,
+          moodProfile,
+          partyCelebrationTimerRef.current > 0
+        );
+      }
+
+      // 9. JUICY ARCADE PILL FLOATING CASH, COMBO & HYPE POPUPS
       const fts = floatingTextsRef.current;
       for (let i = 0; i < fts.length; i++) {
         const ft = fts[i];
         if (ft.floor !== props.activeFloor) continue;
-        const z = (44 + ft.age * 32) * scale;
+        const popElastic =
+          ft.age < 0.16
+            ? 0.55 + Math.sin((ft.age / 0.16) * Math.PI * 0.65) * 0.62
+            : 1.0;
+        const z = (45 + ft.age * 36) * scale;
         const sx = originX + (ft.gridX - ft.gridY) * (tileW / 2);
         const sy = originY + (ft.gridX + ft.gridY) * (tileH / 2) - z;
         ctx.save();
-        ctx.font = `800 ${Math.max(11, Math.round(14 * scale))}px "Outfit", sans-serif`;
+        const fontSize = Math.max(11, Math.round(13.5 * scale * popElastic));
+        ctx.font = `900 ${fontSize}px "Outfit", sans-serif`;
         ctx.textAlign = 'center';
-        ctx.globalAlpha = Math.max(0, 1 - ft.age);
+        ctx.textBaseline = 'middle';
+        const alpha = Math.max(0, Math.min(1, (1 - ft.age) * 1.35));
+        ctx.globalAlpha = alpha;
+
+        const textW = ctx.measureText(ft.text).width;
+        const pillW = textW + 14 * scale;
+        const pillH = fontSize + 7 * scale;
+        fillStrokeRoundedRect(
+          ctx,
+          sx - pillW * 0.5,
+          sy - pillH * 0.5,
+          pillW,
+          pillH,
+          pillH * 0.5,
+          'rgba(9, 5, 24, 0.86)',
+          ft.color,
+          1.4 * scale
+        );
+
         ctx.fillStyle = '#090518';
-        ctx.fillText(ft.text, sx + 1.5, sy + 1.5);
+        ctx.fillText(ft.text, sx + 1, sy + 1);
         ctx.fillStyle = ft.color;
         ctx.fillText(ft.text, sx, sy);
         ctx.restore();
+      }
+
+      // 9B. LIVE HYPE COMBO STREAK & FEVER MULTIPLIER HUD OVERLAY
+      if (hypeComboRef.current.count >= 2 && hypeComboRef.current.timer > 0) {
+        drawHypeComboStreakOverlay(
+          ctx,
+          hypeComboRef.current,
+          width,
+          scale,
+          t
+        );
       }
 
       // 10. FOREGROUND EDIT-MODE GIZMO, LONG-PRESS RADIAL PROGRESS RING & NEWLY BOUGHT DECORATION SPOTLIGHT BEACON
@@ -4868,7 +6170,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       }
     }
 
-    const { tileW, tileH, originX, originY } = getViewportTransform(
+    const { scale, tileW, tileH, originX, originY } = getViewportTransform(
       rect.width,
       rect.height,
       props.cameraZoom
@@ -4878,6 +6180,44 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       hoveredGridRef.current = iso;
     } else {
       hoveredGridRef.current = null;
+    }
+
+    // Hover/Sweep collection over interactive Floor Drops when not dragging the camera or editing grid!
+    if (!dragStateRef.current.isDown && floorDropsRef.current.length > 0) {
+      const drops = floorDropsRef.current;
+      for (let i = drops.length - 1; i >= 0; i--) {
+        const d = drops[i];
+        if (d.floor !== props.activeFloor) continue;
+        const pt = isoToScreen(d.gridX, d.gridY, 10 * scale, originX, originY, tileW, tileH);
+        if (Math.hypot(sx - pt.x, sy - pt.y) <= 22 * scale) {
+          drops.splice(i, 1);
+          hypeComboRef.current.count =
+            hypeComboRef.current.timer > 0 ? hypeComboRef.current.count + 1 : 1;
+          hypeComboRef.current.maxTimer = 5.0;
+          hypeComboRef.current.timer = 5.0;
+          hypeComboRef.current.popAge = 0;
+          const mult = Math.min(5, Math.max(1, hypeComboRef.current.count));
+          const earnedCash = Math.round(d.baseCash * mult);
+          const earnedXp = Math.round(d.baseXp * mult);
+          hypeComboRef.current.lastRewardText = `+$${earnedCash} CASH • +${earnedXp} XP`;
+          props.onEarnRevenue?.(earnedCash, earnedXp);
+          floatingTextsRef.current.push({
+            id: `ft_sweep_${performance.now()}_${Math.random()}`,
+            text: `${d.kind === 'VIP_DIAMOND' ? '💎' : d.kind === 'HYPE_STAR' ? '⚡' : '💰'} +$${earnedCash}${mult >= 2 ? ` x${mult}!` : ''}`,
+            gridX: d.gridX,
+            gridY: d.gridY,
+            floor: d.floor,
+            color:
+              d.kind === 'VIP_DIAMOND'
+                ? '#f0abfc'
+                : d.kind === 'HYPE_STAR'
+                ? '#22d3ee'
+                : '#fde047',
+            age: 0,
+          });
+          break;
+        }
+      }
     }
   };
 
@@ -4936,6 +6276,44 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       Boolean(props.relocatingStaffUid);
 
     if (!isEditingGridMode) {
+      // 0. Check if player tapped an interactive Floor Drop Pickup (Golden Tip Coin, Hype Star, or VIP Diamond)!
+      if (floorDropsRef.current.length > 0) {
+        const drops = floorDropsRef.current;
+        for (let i = drops.length - 1; i >= 0; i--) {
+          const d = drops[i];
+          if (d.floor !== props.activeFloor) continue;
+          const pt = isoToScreen(d.gridX, d.gridY, 10 * scale, originX, originY, tileW, tileH);
+          if (Math.hypot(sx - pt.x, sy - pt.y) <= 30 * scale) {
+            drops.splice(i, 1);
+            hypeComboRef.current.count =
+              hypeComboRef.current.timer > 0 ? hypeComboRef.current.count + 1 : 1;
+            hypeComboRef.current.maxTimer = 5.0;
+            hypeComboRef.current.timer = 5.0;
+            hypeComboRef.current.popAge = 0;
+            const mult = Math.min(5, Math.max(1, hypeComboRef.current.count));
+            const earnedCash = Math.round(d.baseCash * mult);
+            const earnedXp = Math.round(d.baseXp * mult);
+            hypeComboRef.current.lastRewardText = `+$${earnedCash} CASH • +${earnedXp} XP`;
+            props.onEarnRevenue?.(earnedCash, earnedXp);
+            floatingTextsRef.current.push({
+              id: `ft_tap_${performance.now()}_${Math.random()}`,
+              text: `${d.kind === 'VIP_DIAMOND' ? '💎 VIP GEM' : d.kind === 'HYPE_STAR' ? '⚡ HYPE' : '💰 TIP'} +$${earnedCash}${mult >= 2 ? ` x${mult}!` : ''}`,
+              gridX: d.gridX,
+              gridY: d.gridY,
+              floor: d.floor,
+              color:
+                d.kind === 'VIP_DIAMOND'
+                  ? '#f0abfc'
+                  : d.kind === 'HYPE_STAR'
+                  ? '#22d3ee'
+                  : '#fde047',
+              age: 0,
+            });
+            return;
+          }
+        }
+      }
+
       const tappedBoothBadge = findTappedVipBoothBottleBadgeAtScreenPoint(
         sx,
         sy,
@@ -5140,6 +6518,363 @@ function drawIsoPrism(
   ctx.fillStyle = topColor;
   ctx.fill();
   ctx.stroke();
+}
+
+// Persistent peak-hold state for the background sky & club-backdrop spectrum equalizer bars
+const bgSkyPeakHolds = new Float32Array(36);
+const bgWingPeakHolds = new Float32Array(24);
+
+/**
+ * Renders a subtle, animated multi-band background music spectrum visualizer layer
+ * that reacts in real time to the live audio frequency spectrum (`spectrumBands` & `liveAudioPeaks`)
+ * and sits behind the skyline ('SKY' pass) and directly behind the isometric nightclub ('CLUB_BACKDROP' pass),
+ * adding atmospheric depth without overpowering the foreground 2.5D nightclub art.
+ */
+function drawBackgroundMusicSpectrumVisualizer(
+  ctx: CanvasRenderingContext2D,
+  _width: number,
+  _height: number,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  t: number,
+  sequencer: RhythmicLightingSequencerState,
+  liveAudioPeaks: LiveAudioPeakLevels,
+  spectrumBands: number[],
+  moodProfile: ClubMoodLightingProfile,
+  pass: 'SKY' | 'CLUB_BACKDROP',
+  isEcoMode?: boolean
+) {
+  const bandCount = spectrumBands.length || 24;
+  const primaryHex = moodProfile.primaryHex || '#22d3ee';
+  const secondaryHex = moodProfile.secondaryHex || '#e879f9';
+  const accentHex = '#facc15';
+
+  const kickEnergy = Math.max(liveAudioPeaks.kickPeak, sequencer.kickPeak * 0.85);
+  const bassEnergy = Math.max(liveAudioPeaks.bassPeak, sequencer.bassPeak * 0.85);
+  const midEnergy = Math.max(liveAudioPeaks.midPeak, sequencer.midPeak * 0.8);
+  const highEnergy = Math.max(liveAudioPeaks.highPeak, sequencer.highPeak * 0.8);
+
+  ctx.save();
+  const prevComp = ctx.globalCompositeOperation;
+  ctx.globalCompositeOperation = 'screen';
+
+  if (pass === 'SKY') {
+    // =========================================================================
+    // PASS 1 ('SKY'): DEEP HORIZON AURORA, HARMONIC WAVE RIBBONS & SKY EQUALIZER
+    // (Sits in the upper night sky behind the distant skyline & midground buildings)
+    // =========================================================================
+
+    // 1. Sub-Bass Horizon Aurora Dome behind the city skyline
+    const auroraCenterY = originY - 210 * scale;
+    const auroraRadius = (520 + kickEnergy * 115 + bassEnergy * 75) * scale;
+    const auroraGrad = ctx.createRadialGradient(
+      originX,
+      auroraCenterY,
+      20 * scale,
+      originX,
+      auroraCenterY,
+      auroraRadius
+    );
+    const auroraAlpha = Math.min(0.28, 0.11 + kickEnergy * 0.1 + bassEnergy * 0.07);
+    auroraGrad.addColorStop(0, hexToRgba(primaryHex, auroraAlpha));
+    auroraGrad.addColorStop(0.48, hexToRgba(secondaryHex, auroraAlpha * 0.65));
+    auroraGrad.addColorStop(1, hexToRgba(secondaryHex, 0));
+    ctx.fillStyle = auroraGrad;
+    ctx.beginPath();
+    ctx.arc(originX, auroraCenterY, auroraRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Dual Flowing Harmonic Sine-Spectrum Soundwave Ribbons across the Upper Sky
+    if (!isEcoMode) {
+      const spanHalfW = 610 * scale;
+      const ribbonBaseY = originY - 295 * scale;
+      const samplePts = 28;
+
+      for (let layer = 0; layer < 2; layer++) {
+        const ribbonColor = layer === 0 ? primaryHex : secondaryHex;
+        const phaseShift = layer * 1.45;
+        const ampMul = (layer === 0 ? 34 : 26) * scale * (0.55 + bassEnergy * 0.5 + midEnergy * 0.35);
+
+        ctx.beginPath();
+        for (let i = 0; i <= samplePts; i++) {
+          const norm = i / samplePts; // 0..1 from far-left to far-right
+          const px = originX - spanHalfW + norm * spanHalfW * 2;
+          // Mirrored spectrum index (0 at center = sub-bass, outer wings = mid/treble)
+          const mirrorRatio = Math.abs(norm - 0.5) * 2;
+          const bIdx = Math.min(
+            bandCount - 1,
+            Math.floor(mirrorRatio * (bandCount - 1))
+          );
+          const bandVal = spectrumBands[bIdx] ?? 0.15;
+
+          // Smooth envelope taper at the far left/right edges
+          const edgeTaper = Math.sin(norm * Math.PI);
+          const waveOffset =
+            Math.sin(t * (2.2 + layer * 0.65) + norm * Math.PI * 5 + phaseShift) *
+              (10 * scale) +
+            Math.cos(t * 3.4 - norm * Math.PI * 3 + phaseShift) *
+              (bandVal * ampMul);
+          const py = ribbonBaseY - bandVal * ampMul * edgeTaper + waveOffset * edgeTaper;
+
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+
+        // Glow stroke along the harmonic wave crest
+        ctx.strokeStyle = hexToRgba(
+          ribbonColor,
+          Math.min(0.32, 0.12 + midEnergy * 0.12 + highEnergy * 0.08)
+        );
+        ctx.lineWidth = (2.2 - layer * 0.5) * scale;
+        ctx.stroke();
+
+        // Soft vertical curtain fill beneath the harmonic ribbon
+        ctx.lineTo(originX + spanHalfW, ribbonBaseY + 75 * scale);
+        ctx.lineTo(originX - spanHalfW, ribbonBaseY + 75 * scale);
+        ctx.closePath();
+        const curtainGrad = ctx.createLinearGradient(
+          originX,
+          ribbonBaseY - 48 * scale,
+          originX,
+          ribbonBaseY + 75 * scale
+        );
+        curtainGrad.addColorStop(
+          0,
+          hexToRgba(ribbonColor, Math.min(0.16, 0.06 + bassEnergy * 0.06 + midEnergy * 0.04))
+        );
+        curtainGrad.addColorStop(1, hexToRgba(ribbonColor, 0));
+        ctx.fillStyle = curtainGrad;
+        ctx.fill();
+      }
+    }
+
+    // 3. Panoramic Mirrored Sky Equalizer Pillars behind the Skyline Silhouettes
+    const totalBars = isEcoMode ? 20 : 32;
+    const totalSpanW = 1080 * scale;
+    const slotW = totalSpanW / totalBars;
+    const barW = slotW * 0.56;
+    const baseLineY = originY - 175 * scale;
+
+    for (let i = 0; i < totalBars; i++) {
+      // Center bars = low sub-bass/kick, outer wing bars = mids & sparkling highs
+      const centerDist = Math.abs(i - (totalBars - 1) * 0.5) / ((totalBars - 1) * 0.5);
+      const bandIdx = Math.min(
+        bandCount - 1,
+        Math.floor(centerDist * (bandCount - 1))
+      );
+      const rawBand = spectrumBands[bandIdx] ?? 0.12;
+      // Emphasize center bass punch and gentle outer wing taper
+      const archEnvelope = 0.55 + 0.45 * Math.cos(centerDist * Math.PI * 0.48);
+      const barLevel = Math.min(1, rawBand * archEnvelope * (0.95 + kickEnergy * 0.25));
+      const barH = Math.max(12 * scale, barLevel * 185 * scale);
+
+      // Update smooth peak-hold cap
+      const prevHold = bgSkyPeakHolds[i] || 0;
+      bgSkyPeakHolds[i] =
+        barLevel >= prevHold ? barLevel : Math.max(0.05, prevHold - 0.0085);
+      const peakY = baseLineY - bgSkyPeakHolds[i] * 185 * scale - 4 * scale;
+
+      const bx = originX - totalSpanW * 0.5 + i * slotW + (slotW - barW) * 0.5;
+      const by = baseLineY - barH;
+
+      const barColor =
+        centerDist < 0.35
+          ? primaryHex
+          : centerDist < 0.72
+          ? secondaryHex
+          : accentHex;
+
+      const barAlpha = Math.min(0.24, 0.06 + barLevel * 0.16);
+      const barGrad = ctx.createLinearGradient(bx, by, bx, baseLineY);
+      barGrad.addColorStop(0, hexToRgba(barColor, barAlpha));
+      barGrad.addColorStop(0.55, hexToRgba(barColor, barAlpha * 0.55));
+      barGrad.addColorStop(1, hexToRgba(barColor, 0));
+
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(bx, by, barW, barH);
+
+      // Subtle glowing top crest on active equalizer bar
+      ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.32, barAlpha * 1.15));
+      ctx.fillRect(bx, by, barW, 1.8 * scale);
+
+      // Floating Peak-Hold LED Cap above each sky spectrum pillar
+      ctx.fillStyle = hexToRgba(barColor, Math.min(0.38, 0.12 + bgSkyPeakHolds[i] * 0.24));
+      ctx.fillRect(bx, peakY, barW, 2.2 * scale);
+    }
+
+    // 4. Floating Harmonic Frequency Bokeh Motes in the Upper Night Sky
+    if (!isEcoMode) {
+      const moteCount = 14;
+      for (let m = 0; m < moteCount; m++) {
+        const bVal = spectrumBands[(m * 2) % bandCount] ?? 0.2;
+        const driftX =
+          originX +
+          Math.sin(m * 2.35 + t * 0.18) * 510 * scale +
+          Math.cos(t * 0.7 + m) * 14 * scale;
+        const cycleY = ((t * (10 + (m % 4) * 3) + m * 47) % 190) * scale;
+        const driftY = originY - 195 * scale - cycleY;
+        const radius = (2.2 + (m % 3) * 1.4 + bVal * 3.8 + highEnergy * 2.2) * scale;
+        const moteColor = m % 3 === 0 ? primaryHex : m % 3 === 1 ? secondaryHex : accentHex;
+        const moteAlpha =
+          (0.06 + bVal * 0.14 + highEnergy * 0.08) *
+          Math.sin((cycleY / (190 * scale)) * Math.PI);
+
+        if (moteAlpha > 0.015) {
+          const moteGrad = ctx.createRadialGradient(
+            driftX,
+            driftY,
+            0,
+            driftX,
+            driftY,
+            radius * 2.2
+          );
+          moteGrad.addColorStop(0, hexToRgba('#ffffff', moteAlpha * 0.9));
+          moteGrad.addColorStop(0.4, hexToRgba(moteColor, moteAlpha * 0.7));
+          moteGrad.addColorStop(1, hexToRgba(moteColor, 0));
+          ctx.fillStyle = moteGrad;
+          ctx.beginPath();
+          ctx.arc(driftX, driftY, radius * 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  } else {
+    // =========================================================================
+    // PASS 2 ('CLUB_BACKDROP'): ISOMETRIC NIGHTCLUB REAR HALO & WING EQUALIZER
+    // (Sits directly behind the isometric nightclub cutaway walls, adding 2.5D depth)
+    // =========================================================================
+
+    // 1. Sub-Bass Radial Aura Halo directly behind the nightclub's top-back apex
+    const apexPt = isoToScreen(0, 0, 56 * scale, originX, originY, tileW, tileH);
+    const haloRadius = (185 + kickEnergy * 70 + bassEnergy * 52) * scale;
+    const haloGrad = ctx.createRadialGradient(
+      apexPt.x,
+      apexPt.y,
+      12 * scale,
+      apexPt.x,
+      apexPt.y,
+      haloRadius
+    );
+    const haloAlpha = Math.min(0.32, 0.12 + kickEnergy * 0.12 + bassEnergy * 0.08);
+    haloGrad.addColorStop(0, hexToRgba(primaryHex, haloAlpha));
+    haloGrad.addColorStop(0.5, hexToRgba(secondaryHex, haloAlpha * 0.55));
+    haloGrad.addColorStop(1, hexToRgba(secondaryHex, 0));
+    ctx.fillStyle = haloGrad;
+    ctx.beginPath();
+    ctx.arc(apexPt.x, apexPt.y, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 2. Isometric Dual-Wing Rear Spectrum Equalizer rising behind the back-left & back-right club roofline
+    const wingBars = 12;
+    const baseWallZ = 52 * scale; // Top of the cutaway back walls
+    const maxExtraH = 54 * scale;
+
+    for (let wing = 0; wing < 2; wing++) {
+      // wing 0 = back-left wall (gx = 0, gy = 0.4..9.6), wing 1 = back-right wall (gx = 0.4..9.6, gy = 0)
+      const crestPoints: Array<{ x: number; y: number }> = [];
+
+      for (let i = 0; i < wingBars; i++) {
+        const stepPos = 0.45 + (i / (wingBars - 1)) * 9.1;
+        const gx = wing === 0 ? -0.18 : stepPos;
+        const gy = wing === 0 ? stepPos : -0.18;
+
+        // Band 0 at the top-back DJ corner apex, progressing to mid/highs along the outer wall edges
+        const bandIdx = Math.min(bandCount - 1, i * 2 + wing);
+        const bandVal = spectrumBands[bandIdx] ?? 0.15;
+        const edgeFade = 1 - (i / wingBars) * 0.32;
+        const level = Math.min(
+          1,
+          bandVal * edgeFade * (0.88 + kickEnergy * 0.24 + bassEnergy * 0.18)
+        );
+        const barH = Math.max(7 * scale, level * maxExtraH);
+
+        const holdIdx = wing * wingBars + i;
+        const prevHold = bgWingPeakHolds[holdIdx] || 0;
+        bgWingPeakHolds[holdIdx] =
+          level >= prevHold ? level : Math.max(0.06, prevHold - 0.011);
+
+        const basePt = isoToScreen(gx, gy, baseWallZ, originX, originY, tileW, tileH);
+        const topPt = isoToScreen(gx, gy, baseWallZ + barH, originX, originY, tileW, tileH);
+        const holdPt = isoToScreen(
+          gx,
+          gy,
+          baseWallZ + bgWingPeakHolds[holdIdx] * maxExtraH + 4.5 * scale,
+          originX,
+          originY,
+          tileW,
+          tileH
+        );
+
+        crestPoints.push(topPt);
+
+        const pillW = 8.5 * scale;
+        const barColor =
+          i < 4 ? primaryHex : i < 8 ? secondaryHex : accentHex;
+        const alpha = Math.min(0.3, 0.09 + level * 0.2);
+
+        const pillGrad = ctx.createLinearGradient(
+          basePt.x,
+          topPt.y,
+          basePt.x,
+          basePt.y
+        );
+        pillGrad.addColorStop(0, hexToRgba(barColor, alpha));
+        pillGrad.addColorStop(0.65, hexToRgba(barColor, alpha * 0.48));
+        pillGrad.addColorStop(1, hexToRgba(barColor, 0.02));
+
+        // Isometric-slanted spectrum pillar rising behind the club roofline
+        ctx.fillStyle = pillGrad;
+        ctx.beginPath();
+        ctx.roundRect(
+          topPt.x - pillW * 0.5,
+          topPt.y,
+          pillW,
+          Math.max(4 * scale, basePt.y - topPt.y),
+          3 * scale
+        );
+        ctx.fill();
+
+        // Bright peak-hold capsule hovering above each rear wall spectrum pillar
+        ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.45, 0.16 + bgWingPeakHolds[holdIdx] * 0.28));
+        ctx.beginPath();
+        ctx.roundRect(
+          holdPt.x - pillW * 0.42,
+          holdPt.y - 1.8 * scale,
+          pillW * 0.84,
+          2.2 * scale,
+          1 * scale
+        );
+        ctx.fill();
+      }
+
+      // Smooth harmonic energy spline connecting the wing spectrum peaks behind the club roofline
+      if (crestPoints.length > 1) {
+        ctx.beginPath();
+        ctx.moveTo(crestPoints[0].x, crestPoints[0].y);
+        for (let i = 1; i < crestPoints.length; i++) {
+          const prev = crestPoints[i - 1];
+          const curr = crestPoints[i];
+          const midX = (prev.x + curr.x) * 0.5;
+          const midY = (prev.y + curr.y) * 0.5;
+          ctx.quadraticCurveTo(prev.x, prev.y, midX, midY);
+        }
+        const last = crestPoints[crestPoints.length - 1];
+        ctx.lineTo(last.x, last.y);
+        ctx.strokeStyle = hexToRgba(
+          wing === 0 ? primaryHex : secondaryHex,
+          Math.min(0.34, 0.12 + bassEnergy * 0.14 + midEnergy * 0.08)
+        );
+        ctx.lineWidth = 1.8 * scale;
+        ctx.stroke();
+      }
+    }
+  }
+
+  ctx.globalCompositeOperation = prevComp;
+  ctx.restore();
 }
 
 /**
@@ -6291,30 +8026,27 @@ function drawIllustratedParkingAndStreet(
   ctx.textAlign = 'center';
   ctx.fillText('TAXI STAND', lmSignX, boardY + boardH + 8.0 * scale);
 
-  // 5. Red Carpet Runner leading to the Front VIP Entry
-  const drawRedCarpet = (gx0: number, gy0: number, gx1: number, gy1: number) => {
-    const carpetPts = [
-      { gx: gx0, gy: gy0 },
-      { gx: gx1, gy: gy0 },
-      { gx: gx1, gy: gy1 },
-      { gx: gx0, gy: gy1 },
-    ];
-    ctx.beginPath();
-    carpetPts.forEach((pt, idx) => {
-      const sx = originX + (pt.gx - pt.gy) * halfW;
-      const sy = originY + (pt.gx + pt.gy) * halfH;
-      if (idx === 0) ctx.moveTo(sx, sy);
-      else ctx.lineTo(sx, sy);
-    });
-    ctx.closePath();
-    ctx.fillStyle = '#be123c';
-    ctx.fill();
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 1.8 * scale;
-    ctx.stroke();
-  };
-
-  drawRedCarpet(-1.85, 10.0, 3.15, 11.25);
+  // 5. Sleek Flush-Mounted Neon LED Entrance Threshold Strip (Red carpet slab removed per user request)
+  const ledPulse = 0.72 + Math.sin(t * 4.2) * 0.28;
+  const thresholdPts = [
+    { gx: 1.4, gy: 10.02 },
+    { gx: 3.3, gy: 10.02 },
+    { gx: 3.3, gy: 10.48 },
+    { gx: 1.4, gy: 10.48 },
+  ];
+  ctx.beginPath();
+  thresholdPts.forEach((pt, idx) => {
+    const sx = originX + (pt.gx - pt.gy) * halfW;
+    const sy = originY + (pt.gx + pt.gy) * halfH;
+    if (idx === 0) ctx.moveTo(sx, sy);
+    else ctx.lineTo(sx, sy);
+  });
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fill();
+  ctx.strokeStyle = `rgba(34, 211, 238, ${(0.65 * ledPulse).toFixed(2)})`;
+  ctx.lineWidth = 1.8 * scale;
+  ctx.stroke();
 
   // 5B. Dashed Yellow/White Road Lane Divider Lines for Front Moving Traffic Lanes (gy = 14.1)
   ctx.save();
@@ -6461,99 +8193,9 @@ function drawForegroundQueueCarsAndLamps(
 ) {
   const effectiveOriginY = originY - zOffset;
   const isUnderBuilding = zIndex < 0 || activeFloor >= 2;
-  const ropeColor =
-    parkingState.ropeTier === 3
-      ? '#facc15'
-      : parkingState.ropeTier === 2
-      ? '#e11d48'
-      : '#dc2626';
-
-  // 1. Gold Stanchions & Red Velvet Ropes at Back-Left Doorway & Front Queue Line
-  const backLeftDoorStanchions = [
-    { gx: -1.25, gy: 6.15 },
-    { gx: -0.65, gy: 6.15 },
-    { gx: -0.08, gy: 6.15 },
-  ];
-  const leftQueueStanchions = [
-    { gx: -1.55, gy: 10.82 },
-    { gx: -0.4, gy: 10.82 },
-    { gx: 0.75, gy: 10.82 },
-    { gx: 1.85, gy: 10.82 },
-  ];
-  const rightVipStanchions = [
-    { gx: 3.15, gy: 10.82 },
-    { gx: 4.45, gy: 10.82 },
-    { gx: 5.75, gy: 10.82 },
-  ];
-
-  const drawStanchionChain = (chain: { gx: number; gy: number }[]) => {
-    for (let i = 0; i < chain.length; i++) {
-      const st = chain[i];
-      const px = originX + (st.gx - st.gy) * (tileW / 2);
-      const py = effectiveOriginY + (st.gx + st.gy) * (tileH / 2);
-
-      const usedCustomStanchion = assetManager.drawBottomCenterAnchoredSprite(
-        ctx,
-        'stanchion',
-        px,
-        py + 3 * scale,
-        18 * scale,
-        24 * scale
-      );
-
-      if (!usedCustomStanchion) {
-        // Gold Circular Stanchion Base
-        ctx.fillStyle = '#facc15';
-        ctx.beginPath();
-        ctx.ellipse(px, py, 5 * scale, 2.5 * scale, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.8 * scale;
-        ctx.stroke();
-
-        // Gold Vertical Pole
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 2.6 * scale;
-        ctx.beginPath();
-        ctx.moveTo(px, py);
-        ctx.lineTo(px, py - 19 * scale);
-        ctx.stroke();
-
-        // Gold Top Finial Ball
-        ctx.fillStyle = '#facc15';
-        ctx.beginPath();
-        ctx.arc(px, py - 20 * scale, 2.6 * scale, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 1.5 * scale;
-        ctx.stroke();
-      }
-
-      if (i < chain.length - 1) {
-        const next = chain[i + 1];
-        const nx = originX + (next.gx - next.gy) * (tileW / 2);
-        const ny = effectiveOriginY + (next.gx + next.gy) * (tileH / 2);
-        // Dark rope outline
-        ctx.strokeStyle = INK;
-        ctx.lineWidth = 5 * scale;
-        ctx.beginPath();
-        ctx.moveTo(px, py - 14.5 * scale);
-        ctx.quadraticCurveTo((px + nx) / 2, (py + ny) / 2 - 4.5 * scale, nx, ny - 14.5 * scale);
-        ctx.stroke();
-        // Velvet rope inner fill
-        ctx.strokeStyle = ropeColor;
-        ctx.lineWidth = 3 * scale;
-        ctx.beginPath();
-        ctx.moveTo(px, py - 14.5 * scale);
-        ctx.quadraticCurveTo((px + nx) / 2, (py + ny) / 2 - 4.5 * scale, nx, ny - 14.5 * scale);
-        ctx.stroke();
-      }
-    }
-  };
-
-  drawStanchionChain(backLeftDoorStanchions);
-  drawStanchionChain(leftQueueStanchions);
-  drawStanchionChain(rightVipStanchions);
+  // Red velvet rope stanchions at back-left wall and front entrance removed per user request
+  void effectiveOriginY;
+  void parkingState;
 
   // 2. Dynamic Park-and-Go Vehicles (Parked in Stalls P1-P4/Taxi, Pulling In/Out, and Non-Overlapping Avenue Traffic)
   const underBuildingGyShift = isUnderBuilding ? -0.95 : 0;
@@ -7535,31 +9177,7 @@ function drawIllustratedClubShell(
   }
   ctx.restore();
 
-  // 4. GLOWING PURPLE/CYAN VIP ALCOVE DOORWAY ON THE BACK-LEFT WALL (gy = 6.2..7.3 along gx = 0)
-  const doorTopA = {
-    x: originX + (0 - 6.15) * halfW,
-    y: originY + (0 + 6.15) * halfH,
-  };
-  const doorTopB = {
-    x: originX + (0 - 7.35) * halfW,
-    y: originY + (0 + 7.35) * halfH,
-  };
-  const doorH = 44 * scale;
-  ctx.beginPath();
-  ctx.moveTo(doorTopA.x, doorTopA.y);
-  ctx.lineTo(doorTopB.x, doorTopB.y);
-  ctx.lineTo(doorTopB.x, doorTopB.y - doorH);
-  ctx.lineTo(doorTopA.x, doorTopA.y - doorH);
-  ctx.closePath();
-  const doorGrad = ctx.createLinearGradient(doorTopA.x, doorTopA.y - doorH, doorTopB.x, doorTopB.y);
-  doorGrad.addColorStop(0, moodSecondary);
-  doorGrad.addColorStop(0.5, moodPrimary);
-  doorGrad.addColorStop(1, '#090514');
-  ctx.fillStyle = doorGrad;
-  ctx.fill();
-  ctx.strokeStyle = moodSecondary;
-  ctx.lineWidth = 2.4 * scale;
-  ctx.stroke();
+  // Back-left wall alcove doorway removed per user request for a clean continuous wall
 
   // 5. GLOWING ISOMETRIC WALL NEON SIGNS (Lower & Upper Wall Tiers on Back-Left & Back-Right Walls)
   const drawIsoWallSign = (
@@ -8251,6 +9869,9 @@ function drawTile(
   const centerGx = item.gridX + fp.width * 0.5;
   const centerGy = item.gridY + fp.depth * 0.5;
   const kickEnv = sequencer ? sequencer.kickEnvelope : 0.25;
+  const liveKickPeak = sequencer ? sequencer.kickPeak : kickEnv;
+  const liveBassPeak = sequencer ? sequencer.bassPeak : kickEnv * 0.85;
+  const liveMidPeak = sequencer ? sequencer.midPeak : 0.3;
   const vibeRatio = sequencer ? sequencer.vibeRatio : 0.5;
   const bpmRate = sequencer ? Math.max(1.4, (sequencer.bpm / 60) * 0.85) : 1.75;
 
@@ -8265,6 +9886,7 @@ function drawTile(
       // Compute dynamic Bass Drop Ripple Wave excitation & 3D vertical lift at this sub-tile
       const subCenterGx = gx + subStep * 0.5;
       const subCenterGy = gy + subStep * 0.5;
+      const distFromCenter = Math.hypot(subCenterGx - centerGx, subCenterGy - centerGy);
       const rippleHit = computeBassDropRippleExcitation(
         subCenterGx,
         subCenterGy,
@@ -8272,9 +9894,20 @@ function drawTile(
         item.floor
       );
       const rippleIntensity = rippleHit.intensity;
-      const rippleLiftY = -rippleIntensity * 5.8 * scale;
 
-      // Sunken recess offset (+1.0 * scale below floor level, dynamically lifted by passing bass drop ripple wave!)
+      // Live audio-reactive bass & kick shockwave propagating outward from the center of the dance floor
+      const bassRingPhase = Math.max(
+        0,
+        Math.cos(distFromCenter * 1.45 - t * bpmRate * 2.4)
+      );
+      const liveAudioTilePulse =
+        liveKickPeak * (0.65 + 0.35 * Math.max(0, 1 - distFromCenter * 0.25)) +
+        liveBassPeak * bassRingPhase * 0.72;
+      const rippleLiftY =
+        -(rippleIntensity * 5.8 + liveKickPeak * 1.35 + liveBassPeak * bassRingPhase * 0.95) *
+        scale;
+
+      // Sunken recess offset (+1.0 * scale below floor level, dynamically lifted by live bass/kick & passing bass drop ripple wave!)
       const baseP0y = originY + (gx + gy) * halfH + 1.0 * scale;
       const baseP1y = originY + (gx + subStep + gy) * halfH + 1.0 * scale;
       const baseP2y = originY + (gx + subStep + (gy + subStep)) * halfH + 1.0 * scale;
@@ -8303,18 +9936,25 @@ function drawTile(
         continue;
       }
 
-      // Smooth radial + diagonal wave traveling organically across the dance floor
-      const distFromCenter = Math.hypot(subCenterGx - centerGx, subCenterGy - centerGy);
+      // Smooth radial + diagonal wave traveling organically across the dance floor, energized by live bass & kick peaks
       const radialWave = Math.sin(t * bpmRate * 1.45 - distFromCenter * 1.35);
       const diagonalWave = Math.cos(t * bpmRate * 1.1 - (gx + gy) * 0.95);
       const smoothWave = Math.min(
         1,
-        0.5 + 0.5 * (radialWave * 0.6 + diagonalWave * 0.4) + rippleIntensity * 0.48
+        0.44 +
+          0.42 * (radialWave * 0.6 + diagonalWave * 0.4) +
+          liveAudioTilePulse * 0.34 +
+          rippleIntensity * 0.48
       );
 
-      // Gentle color progression across the palette, shifting dynamically when the bass ripple crest passes
+      // Gentle color progression across the palette, shifting dynamically on strong bassline & kick hits
       const colorFloat =
-        (ix * 0.65 + iy * 0.85 + t * bpmRate * 0.28 + rippleIntensity * 2.2) %
+        (ix * 0.65 +
+          iy * 0.85 +
+          t * bpmRate * 0.28 +
+          liveBassPeak * 0.85 +
+          liveMidPeak * 0.35 +
+          rippleIntensity * 2.2) %
         palette.length;
       const colorIdx = Math.floor(Math.abs(colorFloat)) % palette.length;
       const nextColorIdx = (colorIdx + 1) % palette.length;
@@ -8323,18 +9963,20 @@ function drawTile(
       const secondaryColor =
         rippleIntensity > 0.25 ? rippleHit.secondaryColor : palette[nextColorIdx];
 
-      // Vivid, brightly lit luminous intensity: smoothly waving between 0.80 and 1.0
+      // Vivid, brightly lit luminous intensity pulsing directly with live kickPeak and bassPeak levels
       const glowIntensity = Math.min(
         1.0,
-        0.80 +
-          smoothWave * (0.16 + vibeRatio * 0.06) +
-          kickEnv * 0.08 +
+        0.72 +
+          smoothWave * (0.14 + vibeRatio * 0.05) +
+          liveKickPeak * 0.16 +
+          liveBassPeak * 0.12 +
           rippleIntensity * 0.22
       );
 
       const cx = p0x;
       const cy = (p0y + p2y) / 2;
-      const subRadius = tileW * (0.34 + rippleIntensity * 0.08);
+      const subRadius =
+        tileW * (0.32 + liveKickPeak * 0.07 + liveBassPeak * 0.05 + rippleIntensity * 0.08);
 
       ctx.save();
 
@@ -8386,12 +10028,21 @@ function drawTile(
       ctx.globalAlpha = glowIntensity;
       ctx.fill();
 
-      // 3. Luminous center LED hot-spot diamond that surges outward when the bass drop ripple crest hits
+      // 3. Luminous center LED hot-spot diamond that surges outward with live kickPeak, bassPeak & bass drop ripples
       const coreScale =
-        0.09 + smoothWave * 0.06 + kickEnv * 0.03 + rippleIntensity * 0.14;
+        0.08 +
+        smoothWave * 0.05 +
+        liveKickPeak * 0.075 +
+        liveBassPeak * 0.055 +
+        rippleIntensity * 0.14;
       ctx.fillStyle =
-        rippleIntensity > 0.2 ? '#ffffff' : 'rgba(255, 255, 255, 0.68)';
-      ctx.globalAlpha = Math.min(1, 0.65 + smoothWave * 0.35 + rippleIntensity * 0.35);
+        rippleIntensity > 0.2 || liveKickPeak > 0.62
+          ? '#ffffff'
+          : 'rgba(255, 255, 255, 0.72)';
+      ctx.globalAlpha = Math.min(
+        1,
+        0.58 + smoothWave * 0.28 + liveKickPeak * 0.22 + rippleIntensity * 0.35
+      );
       ctx.beginPath();
       ctx.moveTo(cx, cy - tileH * coreScale);
       ctx.lineTo(cx + tileW * coreScale, cy);
@@ -8421,18 +10072,24 @@ function drawTile(
       ctx.lineWidth = (1.2 + rippleIntensity * 1.4) * scale;
       ctx.stroke();
 
-      // 6. Bright inner diffused rim highlight
+      // 6. Bright inner diffused rim highlight expanding with live bassPeak & kickPeak
+      const rimScale = 0.17 + liveBassPeak * 0.045 + liveKickPeak * 0.03;
       ctx.strokeStyle =
         rippleIntensity > 0.18
           ? rippleHit.primaryColor
-          : 'rgba(255, 255, 255, 0.72)';
-      ctx.globalAlpha = Math.min(1, 0.45 + smoothWave * 0.4 + rippleIntensity * 0.5);
-      ctx.lineWidth = (0.95 + rippleIntensity * 1.1) * scale;
+          : liveKickPeak > 0.65
+          ? '#ffffff'
+          : 'rgba(255, 255, 255, 0.75)';
+      ctx.globalAlpha = Math.min(
+        1,
+        0.42 + smoothWave * 0.35 + liveBassPeak * 0.28 + rippleIntensity * 0.5
+      );
+      ctx.lineWidth = (0.95 + liveKickPeak * 0.65 + rippleIntensity * 1.1) * scale;
       ctx.beginPath();
-      ctx.moveTo(cx, cy - tileH * 0.18);
-      ctx.lineTo(cx + tileW * 0.18, cy);
-      ctx.lineTo(cx, cy + tileH * 0.18);
-      ctx.lineTo(cx - tileW * 0.18, cy);
+      ctx.moveTo(cx, cy - tileH * rimScale);
+      ctx.lineTo(cx + tileW * rimScale, cy);
+      ctx.lineTo(cx, cy + tileH * rimScale);
+      ctx.lineTo(cx - tileW * rimScale, cy);
       ctx.closePath();
       ctx.stroke();
 
@@ -8581,13 +10238,20 @@ function drawDanceFloorMoodFilterOverlay(
   ambientGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
   ctx.fillStyle = ambientGrad;
-  ctx.globalAlpha = 0.28 + sequencer.kickEnvelope * 0.12 + Math.sin(t * 2.1) * 0.05;
+  ctx.globalAlpha =
+    0.24 +
+    sequencer.kickPeak * 0.16 +
+    sequencer.bassPeak * 0.12 +
+    Math.sin(t * 2.1) * 0.04;
   ctx.fill();
 
-  // Subtle glowing LED edge strip around the dance floor perimeter
+  // Subtle glowing LED edge strip around the dance floor perimeter pulsing with live kick & bass peaks
   ctx.strokeStyle = moodProfile.filterBorderHex || moodProfile.primaryHex;
-  ctx.lineWidth = (1.5 + sequencer.kickEnvelope * 0.6) * scale;
-  ctx.globalAlpha = 0.52 + sequencer.kickEnvelope * 0.2;
+  ctx.lineWidth = (1.4 + sequencer.kickPeak * 0.9 + sequencer.bassPeak * 0.5) * scale;
+  ctx.globalAlpha = Math.min(
+    1,
+    0.48 + sequencer.kickPeak * 0.28 + sequencer.bassPeak * 0.18
+  );
   ctx.stroke();
   ctx.restore();
 }
@@ -8610,7 +10274,8 @@ function drawIllustratedFurniture(
   scale: number,
   t: number,
   activeDrink: DrinkMix,
-  moodProfile?: ClubMoodLightingProfile
+  moodProfile?: ClubMoodLightingProfile,
+  sequencer?: RhythmicLightingSequencerState
 ) {
   if (cat.category === 'BAR_UNIT') {
     drawBar(ctx, item, cat, fp, originX, originY, tileW, tileH, scale, t, activeDrink);
@@ -8619,7 +10284,19 @@ function drawIllustratedFurniture(
   } else if (cat.category === 'SEATING') {
     drawTable(ctx, item, cat, fp, originX, originY, tileW, tileH, scale, t);
   } else if (cat.category === 'LIGHTING') {
-    drawLightingFixture(ctx, item, cat, originX, originY, tileW, tileH, scale, t, moodProfile);
+    drawLightingFixture(
+      ctx,
+      item,
+      cat,
+      originX,
+      originY,
+      tileW,
+      tileH,
+      scale,
+      t,
+      moodProfile,
+      sequencer
+    );
   }
 }
 
@@ -9755,7 +11432,8 @@ function drawLightingFixture(
   tileH: number,
   scale: number,
   t: number,
-  moodProfile?: ClubMoodLightingProfile
+  moodProfile?: ClubMoodLightingProfile,
+  sequencer?: RhythmicLightingSequencerState
 ) {
   const halfW = tileW / 2;
   const halfH = tileH / 2;
@@ -9763,13 +11441,21 @@ function drawLightingFixture(
   const ty = originY + (item.gridX + 0.5 + (item.gridY + 0.5)) * halfH;
   const th = 48 * scale;
   const fixtureAccent = moodProfile?.primaryHex || cat.accentColor;
+  const kickPeak = sequencer ? sequencer.kickPeak : 0.3;
+  const bassPeak = sequencer ? sequencer.bassPeak : 0.3;
+  const midPeak = sequencer ? sequencer.midPeak : 0.25;
+  const highPeak = sequencer ? sequencer.highPeak : 0.2;
+  const decorSeq = sequencer
+    ? sequencer.getDecorEmissiveState(item.gridX, item.gridY)
+    : { toggledOn: true, isToggledOn: true, emissiveIntensity: 0.9, channelIndex: 0 };
 
-  // Custom 2.5D Isometric Rendering for WALL_ART sub-category items
+  // Custom 2.5D Isometric Rendering for WALL_ART sub-category items (pulsing dynamically with live bass & kick drum peaks)
   if (cat.subCategory === 'WALL_ART') {
     const panelW = 24 * scale;
     const panelH = 34 * scale;
     const panelX = tx - panelW / 2;
     const panelY = ty - panelH - 12 * scale;
+    const artPulse = 0.72 + kickPeak * 0.45 + bassPeak * 0.35;
 
     // Pedestal stand & wall display frame
     fillStrokeRoundedRect(
@@ -9792,14 +11478,15 @@ function drawLightingFixture(
       4 * scale,
       cat.primaryColor || '#311042',
       cat.accentColor || '#f472b6',
-      2.2 * scale
+      (2.0 + kickPeak * 1.1) * scale
     );
 
     if (cat.id === 'wall_neon_wings') {
-      // Glowing Neon Angel Wings
+      // Glowing Neon Angel Wings pulsing with live kick & bass peaks
       ctx.save();
       ctx.strokeStyle = '#f472b6';
-      ctx.lineWidth = 2.4 * scale;
+      ctx.lineWidth = (2.2 + kickPeak * 1.4) * scale;
+      ctx.globalAlpha = Math.min(1, 0.78 + kickPeak * 0.22);
       ctx.beginPath();
       // Left wing
       ctx.moveTo(tx - 2 * scale, panelY + 18 * scale);
@@ -9809,60 +11496,72 @@ function drawLightingFixture(
       ctx.quadraticCurveTo(tx + 11 * scale, panelY + 5 * scale, tx + 8 * scale, panelY + 26 * scale);
       ctx.stroke();
       ctx.strokeStyle = '#22d3ee';
-      ctx.lineWidth = 1.4 * scale;
+      ctx.lineWidth = (1.3 + bassPeak * 0.9) * scale;
       ctx.beginPath();
-      ctx.arc(tx, panelY + 9 * scale, 4.2 * scale, 0, Math.PI * 2);
+      ctx.arc(tx, panelY + 9 * scale, (4.0 + kickPeak * 0.8) * scale, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     } else if (cat.id === 'wall_gold_records') {
-      // Twin Framed 24K Gold & Platinum Vinyl LP Records
+      // Twin Framed 24K Gold & Platinum Vinyl LP Records throbbing with live bass
       const discs = [
-        { dy: 10 * scale, col: '#facc15', center: '#ef4444' },
-        { dy: 23 * scale, col: '#e2e8f0', center: '#38bdf8' },
+        { dy: 10 * scale, col: '#facc15', center: '#ef4444', peak: kickPeak },
+        { dy: 23 * scale, col: '#e2e8f0', center: '#38bdf8', peak: bassPeak },
       ];
       for (const d of discs) {
+        const discR = (5.2 + d.peak * 0.85) * scale;
         ctx.fillStyle = d.col;
         ctx.beginPath();
-        ctx.arc(tx, panelY + d.dy, 5.4 * scale, 0, Math.PI * 2);
+        ctx.arc(tx, panelY + d.dy, discR, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = INK;
         ctx.lineWidth = 1.2 * scale;
         ctx.stroke();
         ctx.fillStyle = d.center;
         ctx.beginPath();
-        ctx.arc(tx, panelY + d.dy, 1.9 * scale, 0, Math.PI * 2);
+        ctx.arc(tx, panelY + d.dy, (1.8 + d.peak * 0.45) * scale, 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (cat.id === 'wall_equalizer_mural') {
-      // Audio-Reactive Vertical LED Equalizer Spectrum Bars
+      // Live 5-Band Audio-Reactive Vertical LED Equalizer Spectrum Bars driven by live kick, bass, mid, and high peaks!
       const barColors = ['#22d3ee', '#38bdf8', '#a855f7', '#ec4899', '#facc15'];
+      const bandPeaks = [
+        kickPeak,
+        (kickPeak * 0.55 + bassPeak * 0.45),
+        bassPeak,
+        midPeak,
+        Math.max(highPeak, midPeak * 0.75),
+      ];
       for (let b = 0; b < 5; b++) {
         const bx = panelX + (3.2 + b * 3.9) * scale;
-        const pulseH = (8 + Math.abs(Math.sin(t * 5.2 + b * 1.1)) * 18) * scale;
+        const liveLevel = Math.min(1, 0.22 + bandPeaks[b] * 0.78);
+        const pulseH = (5 + liveLevel * 22) * scale;
         ctx.fillStyle = barColors[b];
-        ctx.fillRect(bx, panelY + panelH - 4 * scale - pulseH, 2.6 * scale, pulseH);
+        ctx.fillRect(bx, panelY + panelH - 4 * scale - pulseH, 2.7 * scale, pulseH);
+        // Peak-hold white cap
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(bx, panelY + panelH - 5.5 * scale - pulseH, 2.7 * scale, 1.3 * scale);
       }
     } else {
-      // 24K Gold VIP Crown Neon Marquee
+      // 24K Gold VIP Crown Neon Marquee pulsing on kick & bass hits
       ctx.fillStyle = '#facc15';
       ctx.beginPath();
       ctx.moveTo(tx - 7.5 * scale, panelY + 23 * scale);
       ctx.lineTo(tx - 8.5 * scale, panelY + 11 * scale);
       ctx.lineTo(tx - 3.5 * scale, panelY + 16 * scale);
-      ctx.lineTo(tx, panelY + 9 * scale);
+      ctx.lineTo(tx, panelY + (9 - kickPeak * 1.5) * scale);
       ctx.lineTo(tx + 3.5 * scale, panelY + 16 * scale);
       ctx.lineTo(tx + 8.5 * scale, panelY + 11 * scale);
       ctx.lineTo(tx + 7.5 * scale, panelY + 23 * scale);
       ctx.closePath();
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.3 * scale;
+      ctx.lineWidth = (1.2 + artPulse * 0.5) * scale;
       ctx.stroke();
     }
     return;
   }
 
-  // Truss column with thick dark outline
+  // Truss column with thick dark outline & audio-reactive neon core strip
   fillStrokeRoundedRect(
     ctx,
     tx - 4 * scale,
@@ -9874,16 +11573,35 @@ function drawLightingFixture(
     INK,
     1.8 * scale
   );
+  ctx.save();
   ctx.strokeStyle = fixtureAccent;
-  ctx.lineWidth = 1.4 * scale;
+  ctx.lineWidth = (1.3 + bassPeak * 1.1 + kickPeak * 0.7) * scale;
+  ctx.globalAlpha = Math.min(1, 0.55 + decorSeq.emissiveIntensity * 0.35 + kickPeak * 0.25);
   ctx.strokeRect(tx - 3 * scale, ty - th + 2 * scale, 6 * scale, th - 4 * scale);
+  ctx.restore();
 
-  // Glowing top spotlight head with bright radial light halo
+  // Glowing top spotlight head with live bass & kick-drum reactive radial light halo + down-beam cone
   const orbY = ty - th - 4 * scale;
   const orbColor = moodProfile?.secondaryHex || cat.accentColor || '#22d3ee';
-  const haloRadius = (16.5 + Math.sin(t * 3.2) * 2.0) * scale;
+  const livePulse = kickPeak * 0.62 + bassPeak * 0.38;
+  const haloRadius = (14.5 + livePulse * 9.5 + Math.sin(t * 3.2) * 1.2) * scale;
 
   ctx.save();
+  // Live beat-synced volumetric spotlight cone projecting down from the fixture head onto the floor
+  const coneSpread = (14 + kickPeak * 9 + bassPeak * 6) * scale;
+  const coneGrad = ctx.createLinearGradient(tx, orbY, tx, ty + 4 * scale);
+  coneGrad.addColorStop(0, hexToRgba('#ffffff', Math.min(0.55, 0.22 + livePulse * 0.32)));
+  coneGrad.addColorStop(0.45, hexToRgba(orbColor, Math.min(0.38, 0.14 + livePulse * 0.24)));
+  coneGrad.addColorStop(1, hexToRgba(fixtureAccent || '#22d3ee', 0));
+  ctx.fillStyle = coneGrad;
+  ctx.beginPath();
+  ctx.moveTo(tx - 2.2 * scale, orbY);
+  ctx.lineTo(tx + 2.2 * scale, orbY);
+  ctx.lineTo(tx + coneSpread, ty + 4 * scale);
+  ctx.lineTo(tx - coneSpread, ty + 4 * scale);
+  ctx.closePath();
+  ctx.fill();
+
   const haloGrad = ctx.createRadialGradient(tx, orbY, 1.0 * scale, tx, orbY, haloRadius);
   haloGrad.addColorStop(0, '#ffffff');
   haloGrad.addColorStop(0.28, '#ffffff');
@@ -9891,14 +11609,16 @@ function drawLightingFixture(
   haloGrad.addColorStop(0.82, fixtureAccent);
   haloGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = haloGrad;
+  ctx.globalAlpha = Math.min(1, 0.72 + livePulse * 0.28);
   ctx.beginPath();
   ctx.arc(tx, orbY, haloRadius, 0, Math.PI * 2);
   ctx.fill();
 
-  // Bright hot white emitter core
+  // Bright hot white emitter core expanding on kick drum hits
+  ctx.globalAlpha = 1;
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.arc(tx, orbY, 3.8 * scale, 0, Math.PI * 2);
+  ctx.arc(tx, orbY, (3.4 + kickPeak * 1.8) * scale, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -10740,13 +12460,30 @@ function drawCharacter(
       guest.state === 'ORDERING_DRINK' ||
       guest.state === 'RESTING_AT_SEAT');
 
-  // Individualized AI Dance Timing: each dancer feels the music with their own tempo subdivision, phase offset, energy, and asymmetry!
-  const tempoMul = guest.danceTempoMul ?? (0.86 + ((seed % 11) / 10) * 0.34);
-  const energyMul = guest.danceEnergy ?? (0.78 + ((seed % 9) / 8) * 0.48);
-  const asymSign = guest.danceAsymmetry ?? (seed % 2 === 0 ? 1 : -1);
+  // Individualized AI Dance Timing (or Beat-Locked Unison when part of a 5+ Guest Synchronized Dance Sequence!)
+  const isSyncedGroupDancer = Boolean(
+    isDancing && guest.groupDanceId && (guest.groupDanceTimer ?? 0) > 0
+  );
+  const tempoMul = isSyncedGroupDancer
+    ? 1.0
+    : guest.danceTempoMul ?? (0.86 + ((seed % 11) / 10) * 0.34);
+  const energyMul = isSyncedGroupDancer
+    ? 1.24
+    : guest.danceEnergy ?? (0.78 + ((seed % 9) / 8) * 0.48);
+  const asymSign = isSyncedGroupDancer
+    ? 1
+    : guest.danceAsymmetry ?? (seed % 2 === 0 ? 1 : -1);
   const grooveOmega =
-    (Math.max(90, Math.min(160, clubBpm)) / 60) * Math.PI * 0.84 * tempoMul;
-  const phase = t * grooveOmega + (guest.dancePhaseOffset ?? (seed * 0.73 + gx * 2.1 + gy * 1.7));
+    (Math.max(90, Math.min(160, clubBpm)) / 60) *
+    Math.PI *
+    (isSyncedGroupDancer ? 1.0 : 0.84 * tempoMul);
+  const syncSlotPhase =
+    guest.groupDancePattern === 'BOUNCE_WAVE'
+      ? (guest.groupDanceSlotIndex ?? 0) * 0.32
+      : 0;
+  const phase = isSyncedGroupDancer
+    ? t * grooveOmega + syncSlotPhase
+    : t * grooveOmega + (guest.dancePhaseOffset ?? (seed * 0.73 + gx * 2.1 + gy * 1.7));
   const beatSin = Math.sin(phase);
   const beatCos = Math.cos(phase);
   const halfBeatSin = Math.sin(phase * 0.5);
@@ -11146,6 +12883,77 @@ function drawCharacter(
     }
   }
 
+  // State-Based Social 'HIGH_FIVE' & 'HANDSHAKE' Arm/Hand Kinematics between interacting guest sprites
+  const activeSocialType =
+    !isExteriorGuestState(guest.state) &&
+    guest.socialInteractionType &&
+    (guest.socialInteractionTimer ?? 0) > 0
+      ? guest.socialInteractionType
+      : undefined;
+  let socialProg = 0;
+  let socialEnv = 0;
+  const socialDir: -1 | 1 = guest.socialPartnerScreenDir ?? 1;
+
+  if (activeSocialType) {
+    const totalDur = Math.max(0.2, guest.socialInteractionDuration || 2.0);
+    const rem = Math.max(0, Math.min(totalDur, guest.socialInteractionTimer || 0));
+    socialProg = 1 - rem / totalDur; // 0 -> 1 across interaction lifecycle
+    const attack = Math.min(1, socialProg / 0.24);
+    const release = Math.min(1, (1 - socialProg) / 0.24);
+    socialEnv = Math.sin(attack * Math.PI * 0.5) * Math.sin(release * Math.PI * 0.5);
+
+    // Friendly lean-in toward the interacting partner
+    swayX += socialDir * 2.35 * socialEnv * scale;
+    headTiltX = socialDir * 1.35 * socialEnv * scale;
+
+    if (activeSocialType === 'HIGH_FIVE') {
+      // Celebratory upward High-Five arc & apex clap!
+      if (!isSittingAny && socialProg >= 0.2 && socialProg <= 0.68) {
+        const hopPhase = (socialProg - 0.2) / 0.48;
+        bounce += Math.sin(hopPhase * Math.PI) * 2.6 * scale;
+      }
+      const clapPulse =
+        socialProg >= 0.32 && socialProg <= 0.62
+          ? Math.sin(((socialProg - 0.32) / 0.3) * Math.PI)
+          : 0;
+      const targetHandX =
+        (socialDir > 0 ? 11.4 + clapPulse * 1.5 : -13.8 - clapPulse * 1.5) * scale;
+      const targetHandY = (-27.4 - clapPulse * 2.4) * scale;
+
+      if (socialDir > 0) {
+        rightHandOffsetX =
+          rightHandOffsetX * (1 - socialEnv) + targetHandX * socialEnv;
+        rightHandOffsetY =
+          rightHandOffsetY * (1 - socialEnv) + targetHandY * socialEnv;
+      } else {
+        leftHandOffsetX =
+          leftHandOffsetX * (1 - socialEnv) + targetHandX * socialEnv;
+        leftHandOffsetY =
+          leftHandOffsetY * (1 - socialEnv) + targetHandY * socialEnv;
+      }
+    } else {
+      // Rhythmic 3-pump club Handshake / Dap greeting at waist-chest height
+      const pumpWave = Math.sin(socialProg * Math.PI * 6.5);
+      const shakeOffsetY = pumpWave * 2.3 * socialEnv * scale;
+      headTiltX += socialDir * pumpWave * 0.55 * socialEnv * scale;
+
+      const targetHandX = (socialDir > 0 ? 11.2 : -13.6) * scale;
+      const targetHandY = -18.2 * scale + shakeOffsetY;
+
+      if (socialDir > 0) {
+        rightHandOffsetX =
+          rightHandOffsetX * (1 - socialEnv) + targetHandX * socialEnv;
+        rightHandOffsetY =
+          rightHandOffsetY * (1 - socialEnv) + targetHandY * socialEnv;
+      } else {
+        leftHandOffsetX =
+          leftHandOffsetX * (1 - socialEnv) + targetHandX * socialEnv;
+        leftHandOffsetY =
+          leftHandOffsetY * (1 - socialEnv) + targetHandY * socialEnv;
+      }
+    }
+  }
+
   // Dynamic Bass Drop Ripple Wave Crowd Excitation: guests jump & throw both hands up in the air as the shockwave passes beneath them!
   const charRipple = !isExteriorGuestState(guest.state)
     ? computeBassDropRippleExcitation(gx, gy, bassRipples, guest.floor)
@@ -11212,20 +13020,39 @@ function drawCharacter(
   }
 
   if (isDancing && guest.groupDanceId && (guest.groupDanceTimer ?? 0) > 0) {
+    const isFivePlusCrew = (guest.groupDanceSize ?? 0) >= 5;
+    const beatPulse = Math.max(0, beatSin);
     ctx.save();
-    ctx.fillStyle = moveRingColor;
-    ctx.globalAlpha = 0.22 + 0.12 * Math.max(0, beatSin);
+    ctx.fillStyle = isFivePlusCrew ? '#4ade80' : moveRingColor;
+    ctx.globalAlpha = (isFivePlusCrew ? 0.32 : 0.22) + 0.18 * beatPulse;
     ctx.beginPath();
     ctx.ellipse(
       px + swayX * 0.5,
       shadowY,
-      12.5 * scale,
-      6.2 * scale,
+      (13.5 + beatPulse * 3.0) * scale,
+      (6.8 + beatPulse * 1.5) * scale,
       0,
       0,
       Math.PI * 2
     );
     ctx.fill();
+
+    if (isFivePlusCrew) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = (1.6 + beatPulse * 1.0) * scale;
+      ctx.globalAlpha = 0.55 + 0.35 * beatPulse;
+      ctx.beginPath();
+      ctx.ellipse(
+        px + swayX * 0.5,
+        shadowY,
+        (14.5 + beatPulse * 3.5) * scale,
+        (7.2 + beatPulse * 1.75) * scale,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -11627,6 +13454,92 @@ function drawCharacter(
     1.2 * scale,
     skinTone
   );
+
+  // 2B. Social 'HIGH_FIVE' Clap Starburst & 'HANDSHAKE' Rhythmic Clasped-Hand Glow Effect
+  if (activeSocialType && socialProg >= 0.24 && socialProg <= 0.8) {
+    const activeHandCx =
+      (socialDir > 0 ? rightHandX : leftHandX) + 1.8 * scale + socialDir * 1.4 * scale;
+    const activeHandCy = (socialDir > 0 ? rightHandY : leftHandY) + 1.8 * scale;
+    const contactWindow = Math.sin(((socialProg - 0.24) / 0.56) * Math.PI);
+
+    ctx.save();
+    if (activeSocialType === 'HIGH_FIVE') {
+      // Golden-Cyan High-Five Clap Impact Ring & Radiating Comic Spark Ticks
+      const burstR = (4.2 + (1 - contactWindow) * 4.8) * scale;
+      ctx.strokeStyle = `rgba(250, 204, 21, ${(0.75 * contactWindow).toFixed(2)})`;
+      ctx.lineWidth = 1.4 * scale;
+      ctx.beginPath();
+      ctx.arc(activeHandCx, activeHandCy, burstR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(34, 211, 238, ${(0.85 * contactWindow).toFixed(2)})`;
+      ctx.lineWidth = 1.3 * scale;
+      for (let ray = 0; ray < 6; ray++) {
+        const ang = (ray * Math.PI) / 3 + socialProg * 2.2;
+        const rIn = 3.2 * scale;
+        const rOut = (6.4 + contactWindow * 3.0) * scale;
+        ctx.beginPath();
+        ctx.moveTo(
+          activeHandCx + Math.cos(ang) * rIn,
+          activeHandCy + Math.sin(ang) * rIn
+        );
+        ctx.lineTo(
+          activeHandCx + Math.cos(ang) * rOut,
+          activeHandCy + Math.sin(ang) * rOut
+        );
+        ctx.stroke();
+      }
+    } else {
+      // Warm Emerald-Gold Handshake Motion Arcs & Clasped-Hand Glow
+      const glowR = (5.0 + Math.abs(Math.sin(socialProg * Math.PI * 6.5)) * 2.2) * scale;
+      ctx.fillStyle = `rgba(74, 222, 128, ${(0.28 * contactWindow).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(activeHandCx, activeHandCy, glowR, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle vertical shake motion lines flanking the hand
+      ctx.strokeStyle = `rgba(250, 204, 21, ${(0.72 * contactWindow).toFixed(2)})`;
+      ctx.lineWidth = 1.25 * scale;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(
+          activeHandCx,
+          activeHandCy,
+          4.8 * scale,
+          side > 0 ? -0.45 : Math.PI - 0.45,
+          side > 0 ? 0.45 : Math.PI + 0.45
+        );
+        ctx.stroke();
+      }
+    }
+
+    // Subtle floating social micro-tag above the meeting hands (drawn once on the left-side partner socialDir > 0)
+    if (socialDir > 0 && contactWindow > 0.25) {
+      const badgeY =
+        activeHandCy -
+        (activeSocialType === 'HIGH_FIVE' ? 10.5 : 9.5) * scale -
+        socialProg * 3.5 * scale;
+      const badgeText = activeSocialType === 'HIGH_FIVE' ? '🙌' : '🤝';
+      ctx.globalAlpha = Math.min(0.92, contactWindow * 1.15);
+      fillStrokeRoundedRect(
+        ctx,
+        activeHandCx - 6.8 * scale,
+        badgeY - 6.2 * scale,
+        13.6 * scale,
+        12.4 * scale,
+        6.2 * scale,
+        'rgba(15, 23, 42, 0.86)',
+        activeSocialType === 'HIGH_FIVE' ? '#facc15' : '#4ade80',
+        1.2 * scale
+      );
+      ctx.font = `${Math.max(8, Math.round(8.5 * scale))}px "Outfit", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(badgeText, activeHandCx, badgeY + 0.4 * scale);
+    }
+    ctx.restore();
+  }
 
   // When Seated on a Bar Stool, Standing at a High-Top Table / Bar Counter, or Seated with a Drink, draw a glowing cocktail glass in hand
   if (isSittingOnBarStool || isStandingAtTable || (isSittingInChair && seed % 2 === 0)) {
@@ -12364,7 +14277,17 @@ function drawPlacedItemsNeonEmissivePass(
     const gy = item.gridY + fp.depth * 0.5;
     const px = originX + (gx - gy) * halfW;
     const py = originY + (gx + gy) * halfH;
-    const radius = Math.max(fp.width, fp.depth) * tileW * 0.68;
+    const itemSeq = sequencer.getDecorEmissiveState(item.gridX, item.gridY, i);
+    const audioBoost =
+      cat.category === 'DJ_BOOTH'
+        ? sequencer.kickPeak * 0.35 + sequencer.bassPeak * 0.3
+        : cat.category === 'LIGHTING'
+        ? sequencer.kickPeak * 0.28 + sequencer.bassPeak * 0.24
+        : sequencer.bassPeak * 0.2 + sequencer.midPeak * 0.15;
+    const radius =
+      Math.max(fp.width, fp.depth) *
+      tileW *
+      (0.64 + audioBoost * 0.42);
     const glowColor = cat.accentColor || '#22d3ee';
 
     const poolGrad = ctx.createRadialGradient(px, py, 1.5 * scale, px, py, radius);
@@ -12372,8 +14295,13 @@ function drawPlacedItemsNeonEmissivePass(
     poolGrad.addColorStop(0.28, glowColor);
     poolGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = poolGrad;
-    ctx.globalAlpha =
-      0.26 + 0.08 * Math.sin(t * 2.1 + i) + sequencer.kickEnvelope * 0.08;
+    ctx.globalAlpha = Math.min(
+      0.68,
+      0.22 +
+        0.06 * Math.sin(t * 2.1 + i) +
+        itemSeq.emissiveIntensity * 0.1 +
+        audioBoost * 0.45
+    );
     ctx.beginPath();
     ctx.ellipse(px, py, radius, radius * 0.52, 0, 0, Math.PI * 2);
     ctx.fill();
@@ -12382,16 +14310,21 @@ function drawPlacedItemsNeonEmissivePass(
 }
 
 /**
- * BPM-Synced Rhythmic Lighting Sequencer State & Computation
+ * BPM & Live Audio Peak-Synced Rhythmic Lighting Sequencer State & Computation
  * Drives the emissive intensity toggles of neon decor items, wall tubes, neon signs,
- * and sunken dance floor tiles in sync with the club's current BPM.
+ * and sunken dance floor tiles in sync with the club's current BPM and live bass/kick drum levels.
  */
 interface RhythmicLightingSequencerState {
   bpm: number;
   beatPhase: number; // 0..1 within current quarter-note beat
   step16: number; // 0..15 sixteenth-note sequencer step
   barStep4: number; // 0..3 quarter-note beat within bar
-  kickEnvelope: number; // Sharp exponential decay envelope on each beat hit (0..1)
+  kickEnvelope: number; // Combined beat & live kick drum transient envelope (0..1)
+  kickPeak: number; // Live kick drum peak level from soundEngine (0..1)
+  bassPeak: number; // Live bassline peak level from soundEngine (0..1)
+  midPeak: number; // Live snare/lead mid-band peak level from soundEngine (0..1)
+  highPeak: number; // Live hi-hat/sparkle high-band peak level from soundEngine (0..1)
+  masterPeak: number; // Live master bus peak level from soundEngine (0..1)
   danceFloorPulse: number; // Smooth pulsing light wave on the dance floor (0..1)
   vibeRatio: number; // 0.24..1.0 Vibe thermometer normalized level
   vibePulseFreqMultiplier: number; // 1x..4x pulse frequency scaling with Vibe thermometer
@@ -12415,7 +14348,8 @@ function computeRhythmicLightingSequencer(
   t: number,
   clubBpm: number,
   vibeRatio: number = 0.65,
-  liveStepFromEngine?: number
+  liveStepFromEngine?: number,
+  liveAudioPeaks?: LiveAudioPeakLevels
 ): RhythmicLightingSequencerState {
   const safeBpm = Math.max(85, Math.min(180, clubBpm || 124));
   const clampedVibe = Math.max(0.24, Math.min(1, vibeRatio));
@@ -12440,21 +14374,47 @@ function computeRhythmicLightingSequencer(
   const alternatingStep =
     Math.floor(step16 / stepSubdivision) + Math.floor(vibeScaledBeats);
 
-  // Punchy exponential decay on each quarter-note beat for realistic club kick-drum light pulsing
-  const kickEnvelope = Math.pow(1 - beatPhase, 2.15);
+  // Clock-based fallback decay envelopes blended with live Web Audio kick & bass peak telemetry
+  const clockKickEnv = Math.pow(1 - beatPhase, 2.15);
   const halfBeatEnv = Math.pow(1 - ((totalBeats * 2) % 1), 1.85);
-  const danceFloorPulse = 0.35 + 0.65 * Math.max(kickEnvelope, vibeBeatEnvelope * 0.85);
 
-  // 4-Channel 16-Step Neon Sequencer Patterns
+  const kickPeak = liveAudioPeaks
+    ? Math.max(liveAudioPeaks.kickPeak, clockKickEnv * 0.45)
+    : clockKickEnv;
+  const bassPeak = liveAudioPeaks
+    ? Math.max(liveAudioPeaks.bassPeak, halfBeatEnv * 0.42)
+    : halfBeatEnv;
+  const midPeak = liveAudioPeaks ? liveAudioPeaks.midPeak : halfBeatEnv * 0.5;
+  const highPeak = liveAudioPeaks ? liveAudioPeaks.highPeak : clockKickEnv * 0.35;
+  const masterPeak = liveAudioPeaks
+    ? liveAudioPeaks.masterPeak
+    : Math.max(kickPeak, bassPeak) * 0.85;
+
+  // Unified kickEnvelope blends real-time kick drum & bassline peak energy
+  const kickEnvelope = Math.min(1, Math.max(kickPeak, bassPeak * 0.78, clockKickEnv * 0.65));
+  const danceFloorPulse = Math.min(
+    1,
+    0.32 + 0.68 * Math.max(kickPeak, bassPeak * 0.9, vibeBeatEnvelope * 0.75)
+  );
+
+  // 4-Channel 16-Step Neon Sequencer Patterns driven by live kick, bass, mid, and high peaks
   const patternCh0 = [1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1, 1, 0]; // Four-on-the-floor kick pulse
-  const patternCh1 = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1]; // Syncopated off-beat synth stab
-  const patternCh2 = [1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1]; // Alternating checkerboard chase
+  const patternCh1 = [0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1]; // Syncopated off-beat bass & synth stab
+  const patternCh2 = [1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1, 1, 1]; // Alternating checkerboard bass/kick chase
   const patternCh3 = [1, 0, 0, 1, 1, 0, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1]; // Bassline arpeggio toggle
 
-  const ch0 = patternCh0[step16] ? 0.85 + 0.75 * kickEnvelope : 0.42 + 0.25 * kickEnvelope;
-  const ch1 = patternCh1[step16] ? 0.82 + 0.72 * halfBeatEnv : 0.38 + 0.22 * kickEnvelope;
-  const ch2 = patternCh2[step16] ? 0.88 + 0.68 * kickEnvelope : 0.36 + 0.24 * halfBeatEnv;
-  const ch3 = patternCh3[step16] ? 0.84 + 0.74 * halfBeatEnv : 0.4 + 0.2 * kickEnvelope;
+  const ch0 = patternCh0[step16]
+    ? 0.82 + 0.82 * kickPeak
+    : 0.38 + 0.36 * kickPeak;
+  const ch1 = patternCh1[step16]
+    ? 0.8 + 0.78 * bassPeak
+    : 0.35 + 0.32 * bassPeak;
+  const ch2 = patternCh2[step16]
+    ? 0.84 + 0.75 * Math.max(kickPeak, midPeak)
+    : 0.34 + 0.3 * bassPeak;
+  const ch3 = patternCh3[step16]
+    ? 0.8 + 0.78 * Math.max(bassPeak, highPeak)
+    : 0.36 + 0.28 * kickPeak;
 
   const channels: [number, number, number, number] = [ch0, ch1, ch2, ch3];
 
@@ -12464,6 +14424,11 @@ function computeRhythmicLightingSequencer(
     step16,
     barStep4,
     kickEnvelope,
+    kickPeak,
+    bassPeak,
+    midPeak,
+    highPeak,
+    masterPeak,
     danceFloorPulse,
     vibeRatio: clampedVibe,
     vibePulseFreqMultiplier,
@@ -12481,7 +14446,9 @@ function computeRhythmicLightingSequencer(
           : hash === 2
           ? patternCh2
           : patternCh3;
-      const isToggledOn = activePattern[step16] === 1;
+      const isToggledOn =
+        activePattern[step16] === 1 ||
+        (hash % 2 === 0 ? kickPeak >= 0.62 : bassPeak >= 0.58);
       const emissiveIntensity = channels[hash];
       return {
         toggledOn: isToggledOn,
@@ -13652,6 +15619,17 @@ function computeGuestMoodInfo(
     moodScore = 82;
     activity = 'Exploring the Club Floor';
     thought = guest.chatText || 'Checking out the neon decorations!';
+  }
+
+  if (guest.socialInteractionType && (guest.socialInteractionTimer ?? 0) > 0) {
+    const partnerLabel = guest.socialInteractionPartnerName || 'a Club Friend';
+    if (guest.socialInteractionType === 'HIGH_FIVE') {
+      moodEmoji = '🙌';
+      activity = `High-Fiving ${partnerLabel} • ${activity}`;
+    } else {
+      moodEmoji = '🤝';
+      activity = `Shaking Hands with ${partnerLabel} • ${activity}`;
+    }
   }
 
   const isVipOrWhale = Boolean(guest.isCelebrity || isVipWhale);
