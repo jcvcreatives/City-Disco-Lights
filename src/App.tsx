@@ -3,10 +3,13 @@ import {
   Check,
   Crown,
   Heart,
+  Maximize2,
+  Minimize2,
   Pause,
   Play,
   Plus,
   RotateCw,
+  Smartphone,
   Sparkles,
   Star,
   Trash2,
@@ -52,12 +55,14 @@ import {
   DRINK_MIXES,
   FloatingText,
   FloorLevel,
+  getGuestOutfitRarityProfile,
   GuestAgent,
   INITIAL_PLACED_ITEMS,
   INITIAL_QUESTS,
   INITIAL_STAFF_MEMBERS,
   isVipBoothCatalogId,
   LEVEL_1_DIVE_BAR_ITEMS,
+  OutfitRarityProfile,
   ParkingUpgradeState,
   PlacedItem,
   QuestCategoryTag,
@@ -1066,12 +1071,107 @@ export default function App() {
   const [happyHourSeconds, setHappyHourSeconds] = useState<number>(165);
   const [partyCount, setPartyCount] = useState<number>(1);
 
-  // Camera Zoom, Pan Reset & iPad/Phone Cool Eco Mode
+  // Camera Zoom, Pan Reset, Fullscreen & Cool-Running 60FPS Browser Mode (Auto-enabled on Retina/Touch devices so no device heats up in browser mode!)
   const [cameraZoom, setCameraZoom] = useState<number>(1.0);
   const [cameraResetTick, setCameraResetTick] = useState<number>(0);
-  const [isEcoThermalMode, setIsEcoThermalMode] = useState<boolean>(false);
+  const [isEcoThermalMode, setIsEcoThermalMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    const isTouchOrMobile =
+      window.matchMedia?.('(pointer: coarse)').matches ||
+      /iPad|iPhone|iPod|Android/i.test(navigator.userAgent);
+    const isHighDpr = (window.devicePixelRatio || 1) > 1.35;
+    return Boolean(isTouchOrMobile || isHighDpr);
+  });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isPortraitViewport, setIsPortraitViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return window.innerHeight > window.innerWidth * 1.05 && window.innerWidth < 920;
+  });
+  const [portraitOverlayDismissed, setPortraitOverlayDismissed] = useState<boolean>(false);
   const [vipBottleToast, setVipBottleToast] = useState<string | null>(null);
   const vipBottleToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync Portrait vs Landscape orientation & Fullscreen state in real time
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const checkOrientationAndFullscreen = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const nowPortrait = h > w * 1.05 && w < 920;
+      setIsPortraitViewport((prev) => {
+        if (!prev && nowPortrait) {
+          // Phone rotated back to portrait — re-show landscape prompt
+          setPortraitOverlayDismissed(false);
+        }
+        return nowPortrait;
+      });
+      const docAny = document as Document & {
+        webkitFullscreenElement?: Element | null;
+      };
+      const fsActive = Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
+      if (fsActive) {
+        setIsFullscreen(true);
+      }
+    };
+
+    checkOrientationAndFullscreen();
+    window.addEventListener('resize', checkOrientationAndFullscreen);
+    window.addEventListener('orientationchange', checkOrientationAndFullscreen);
+    document.addEventListener('fullscreenchange', checkOrientationAndFullscreen);
+    document.addEventListener('webkitfullscreenchange', checkOrientationAndFullscreen);
+    return () => {
+      window.removeEventListener('resize', checkOrientationAndFullscreen);
+      window.removeEventListener('orientationchange', checkOrientationAndFullscreen);
+      document.removeEventListener('fullscreenchange', checkOrientationAndFullscreen);
+      document.removeEventListener('webkitfullscreenchange', checkOrientationAndFullscreen);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async (forceEnter: boolean = false) => {
+    if (typeof document === 'undefined') return;
+    soundEngine.unlockAudio();
+    soundEngine.playClick();
+    const docEl = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    const docAny = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const currentlyNativeFs = Boolean(document.fullscreenElement || docAny.webkitFullscreenElement);
+
+    try {
+      if (!currentlyNativeFs || forceEnter) {
+        if (docEl.requestFullscreen) {
+          await docEl.requestFullscreen();
+        } else if (docEl.webkitRequestFullscreen) {
+          await docEl.webkitRequestFullscreen();
+        }
+        setIsFullscreen(true);
+        // Attempt to lock screen to landscape when entering fullscreen on mobile browsers
+        const screenOrientation = (window.screen?.orientation as unknown as {
+          lock?: (mode: string) => Promise<void>;
+        }) || null;
+        if (screenOrientation?.lock) {
+          await screenOrientation.lock('landscape').catch(() => {});
+        }
+        window.scrollTo(0, 1);
+      } else {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (docAny.webkitExitFullscreen) {
+          await docAny.webkitExitFullscreen();
+        }
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Fallback for iOS Safari / restricted iframe browsers: toggle maximized full-viewport mode
+      setIsFullscreen((prev) => (forceEnter ? true : !prev));
+      window.scrollTo(0, 1);
+    }
+  }, []);
+
+  const isPortraitPromptBlocking = isPortraitViewport && !portraitOverlayDismissed;
 
   // Quests, Streak Multiplier, Interactive Skill Challenge, 60s VIP Rush Frenzy & VIP Jackpot Chest
   const [quests, setQuests] = useState<QuestTask[]>(INITIAL_QUESTS);
@@ -1152,7 +1252,8 @@ export default function App() {
 
   useEffect(() => {
     return soundEngine.subscribeStep((step) => {
-      // Throttle HUD React re-renders to half-beats (or downbeats in Eco Mode) so iPad/phone browsers stay cool and never drop button taps
+      if (typeof document !== 'undefined' && document.hidden) return;
+      // Throttle HUD React re-renders to downbeats in Cool/Eco Mode so browsers stay cool at 60fps
       if (isEcoThermalMode) {
         if (step % 4 === 0) setBeatStep(step);
       } else if (step % 2 === 0) {
@@ -2776,6 +2877,101 @@ export default function App() {
     []
   );
 
+  // 'Paparazzi Red Carpet' Interactive Event State & Handler (Snapping photos of guests walking the Red Carpet barrier for Outfit-Rarity Hype & XP)
+  const [isRedCarpetPaparazziOpen, setIsRedCarpetPaparazziOpen] = useState<boolean>(false);
+  const [redCarpetSnappedCount, setRedCarpetSnappedCount] = useState<number>(0);
+  const [redCarpetLastSnap, setRedCarpetLastSnap] = useState<{
+    guestName: string;
+    rarity: OutfitRarityProfile;
+    timestamp: number;
+  } | null>(null);
+
+  const handleSnapRedCarpetGuestPhoto = useCallback(
+    (
+      guestId: string,
+      guestName: string,
+      rarityProfile: OutfitRarityProfile,
+      gridX: number,
+      gridY: number
+    ) => {
+      soundEngine.unlockAudio();
+      soundEngine.playCashRegister();
+
+      const targetGuest = guestsRef.current.find((g) => g.id === guestId);
+      if (targetGuest) {
+        targetGuest.redCarpetPhotoSnapped = true;
+        targetGuest.paparazziFlashTimer = 0.95;
+        targetGuest.bubble = targetGuest.isCelebrity ? 'VIP_CROWN' : 'SPARKLE';
+        targetGuest.bubbleTimer = 4.5;
+      }
+
+      setHypeSurgeBonus((h) => Math.min(260, h + rarityProfile.hypeReward));
+      addXp(rarityProfile.xpReward);
+      setCash((c) => c + rarityProfile.cashReward);
+      advanceQuestProgress('CLUB_REVENUE', rarityProfile.cashReward);
+      advanceQuestProgress('DJ_HYPE_DROP', 1);
+      setRedCarpetSnappedCount((n) => n + 1);
+      setRedCarpetLastSnap({
+        guestName,
+        rarity: rarityProfile,
+        timestamp: Date.now(),
+      });
+
+      floatingTextsRef.current.push({
+        id: `rc_snap_${performance.now()}_${Math.random()}`,
+        text: `📸 ${rarityProfile.badgeEmoji} ${rarityProfile.tier} FIT! +${rarityProfile.hypeReward}⚡ +${rarityProfile.xpReward}XP`,
+        floor: 1,
+        gridX,
+        gridY: Math.max(0.5, gridY - 0.35),
+        color: rarityProfile.colorHex,
+        age: 0,
+      });
+    },
+    [addXp, advanceQuestProgress]
+  );
+
+  const handleSpawnRedCarpetFashionWave = useCallback(() => {
+    soundEngine.unlockAudio();
+    soundEngine.playClick();
+    const waveRarities: Array<'RARE' | 'EPIC' | 'LEGENDARY'> = ['RARE', 'EPIC', 'LEGENDARY'];
+    const waveColors = ['#38bdf8', '#e879f9', '#facc15'];
+    const fashionGuestNames = ['Aria V.', 'Zeke M.', 'Nova K.', 'Milo S.', 'Sienna R.', 'Kira P.'];
+    const hairColors = ['#fde047', '#38bdf8', '#f472b6', '#a855f7', '#fb923c', '#f8fafc'];
+    const pantsColors = ['#1e1b4b', '#0f172a', '#312e81', '#1e293b', '#3b0764'];
+    const guests = guestsRef.current;
+
+    for (let i = 0; i < 3; i++) {
+      const tier = waveRarities[i];
+      const isCeleb = tier === 'LEGENDARY';
+      const namePool = isCeleb ? CELEBRITY_NAMES : fashionGuestNames;
+      const gId = `guest_rc_wave_${performance.now()}_${i}_${Math.random()}`;
+      guests.push({
+        id: gId,
+        name: namePool[Math.floor(Math.random() * namePool.length)],
+        isCelebrity: isCeleb,
+        outfitRarity: tier,
+        redCarpetPhotoSnapped: false,
+        floor: 1,
+        targetFloor: 1,
+        gridX: 0.1 - i * 0.72,
+        gridY: 10.44,
+        path: [],
+        state: 'QUEUEING',
+        stateTimer: 4.5 + i * 1.2,
+        patience: 100,
+        hype: isCeleb ? 98 : 88,
+        bubble: isCeleb ? 'VIP_CROWN' : 'SPARKLE',
+        bubbleTimer: 6.0,
+        shirtColor: waveColors[i],
+        hairColor: hairColors[Math.floor(Math.random() * hairColors.length)],
+        pantsColor: pantsColors[Math.floor(Math.random() * pantsColors.length)],
+        cashSpent: 0,
+        facingDir: 'NE',
+      });
+    }
+    setQueueCount(guests.filter((g) => g.state === 'QUEUEING').length);
+  }, []);
+
   // 1-second countdown timer for active Paparazzi mini-game session
   useEffect(() => {
     if (!paparazziSession) return;
@@ -3383,10 +3579,60 @@ export default function App() {
   }, [quests, questCategoryFilter]);
 
   return (
-    <div className="relative w-full h-[100dvh] overflow-hidden bg-[#0b0816] select-none font-sans touch-manipulation">
+    <div className="relative w-screen h-[100dvh] fixed inset-0 overflow-hidden bg-[#0b0816] select-none font-sans touch-manipulation">
+      {/* 0. "TURN YOUR PHONE TO LANDSCAPE TO PLAY & FULLSCREEN" OVERLAY FOR PORTRAIT MOBILE BROWSERS */}
+      {isPortraitPromptBlocking && (
+        <div className="fixed inset-0 z-[120] bg-[#090516]/96 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center text-white">
+          <div className="max-w-sm w-full p-6 rounded-3xl bg-gradient-to-b from-[#1d1138] via-[#140b29] to-[#0d071c] border-2 border-cyan-400/75 shadow-[0_0_40px_rgba(34,211,238,0.28)] flex flex-col items-center gap-4">
+            {/* Animated Phone Rotating from Portrait to Landscape */}
+            <div className="relative w-24 h-24 rounded-2xl bg-[#25164a] border border-purple-400/40 flex items-center justify-center shadow-inner">
+              <div className="animate-[spin_2.4s_ease-in-out_infinite] origin-center flex items-center justify-center">
+                <Smartphone className="w-12 h-12 text-cyan-300 -rotate-90 drop-shadow-[0_0_10px_rgba(34,211,238,0.65)]" />
+              </div>
+              <RotateCw className="absolute bottom-2 right-2 w-4 h-4 text-amber-300 animate-pulse" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-black uppercase tracking-widest">
+                ❄️ 60FPS Cool Browser Mode Active
+              </span>
+              <h2 className="text-lg sm:text-xl font-black uppercase tracking-wide text-white">
+                Turn Your Phone to Landscape to Play
+              </h2>
+              <p className="text-xs text-purple-200 leading-relaxed">
+                Rotate your device sideways for the full widescreen 2.5D nightclub experience, or tap below to launch <span className="text-cyan-300 font-bold">Fullscreen Landscape Mode</span>.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                void handleToggleFullscreen(true);
+                setPortraitOverlayDismissed(true);
+              }}
+              className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-cyan-400 via-sky-400 to-fuchsia-400 hover:brightness-110 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(34,211,238,0.5)] cursor-pointer active:scale-95 transition-transform"
+            >
+              <Maximize2 className="w-4 h-4 stroke-[2.8]" />
+              <span>Enter Fullscreen &amp; Play Landscape</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setPortraitOverlayDismissed(true);
+              }}
+              className="w-full py-2 px-3 rounded-xl bg-[#21153d] hover:bg-[#2c1c52] border border-white/15 text-purple-200 font-bold text-[11px] cursor-pointer"
+            >
+              Continue in Current View
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. 60FPS HAND-ILLUSTRATED 2.5D ISOMETRIC NIGHTCLUB CITY: NEON CANVAS */}
       <IsometricClubCanvas
-        isPlaying={true}
+        isPlaying={!isPortraitPromptBlocking}
         activeFloor={activeFloor}
         unlockedFloors={unlockedFloors}
         playerLevel={level}
@@ -3456,12 +3702,161 @@ export default function App() {
         onCelebrityReachedVipBooth={(guestId, celebrityName, boothUid, floor, gridX, gridY) => {
           triggerPaparazziVipMiniGame(celebrityName, boothUid, floor, gridX, gridY, false);
         }}
+        onSnapRedCarpetGuestPhoto={handleSnapRedCarpetGuestPhoto}
         onCycleTimeReport={setDayNightReport}
         onEarnRevenue={handleEarnRevenue}
         onQueueCountChange={setQueueCount}
         onClickGrid={handleGridClick}
         onClickBuyFloor2={handleFloor2Action}
       />
+
+      {/* 1A-RC. 'PAPARAZZI RED CARPET' INTERACTIVE PRESS LINE VIEWFINDER EVENT (Bottom-Left Floating Card, clear of center club sprites!) */}
+      {isRedCarpetPaparazziOpen && (
+        <div className="fixed bottom-[72px] left-2.5 z-[56] w-[285px] sm:w-[325px] rounded-2xl bg-[#140c2c]/92 backdrop-blur-md border-2 border-amber-300/80 shadow-[0_8px_28px_rgba(0,0,0,0.85),0_0_18px_rgba(250,204,21,0.3)] p-2.5 text-white pointer-events-auto">
+          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-purple-400/30">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-base">📸</span>
+              <div className="min-w-0">
+                <div className="text-[10px] font-black uppercase tracking-wider text-amber-300 truncate">
+                  Paparazzi Red Carpet Event
+                </div>
+                <div className="text-[9px] text-purple-200 truncate">
+                  Snap guests walking the barrier · {redCarpetSnappedCount} Snapped
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={handleSpawnRedCarpetFashionWave}
+                className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-300 to-pink-400 text-slate-950 font-black text-[9px] uppercase cursor-pointer hover:brightness-110"
+                title="Call a VIP Red Carpet Fashion Arrival Wave"
+              >
+                +VIP WAVE
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsRedCarpetPaparazziOpen(false)}
+                className="w-5 h-5 rounded-md bg-white/10 hover:bg-rose-600 flex items-center justify-center text-xs cursor-pointer"
+                title="Close Red Carpet Viewfinder"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          {/* Latest Photo Snap Receipt Banner */}
+          {redCarpetLastSnap && (
+            <div className="mt-1.5 px-2 py-1 rounded-xl bg-[#241648]/85 border border-amber-300/50 flex items-center justify-between gap-1.5 text-[10px]">
+              <span className="font-bold truncate">
+                {redCarpetLastSnap.rarity.badgeEmoji}{' '}
+                <span style={{ color: redCarpetLastSnap.rarity.colorHex }} className="font-black">
+                  {redCarpetLastSnap.guestName}
+                </span>{' '}
+                ({redCarpetLastSnap.rarity.tier})
+              </span>
+              <span className="font-mono font-black text-emerald-300 shrink-0">
+                +{redCarpetLastSnap.rarity.hypeReward}⚡ +{redCarpetLastSnap.rarity.xpReward}XP
+              </span>
+            </div>
+          )}
+
+          {/* Live List of Guests Currently Walking the Red Carpet Barrier */}
+          <div className="mt-2 space-y-1.5 max-h-[168px] overflow-y-auto pr-0.5">
+            {(() => {
+              const barrierGuests = guestsRef.current.filter(
+                (g) => g.state === 'QUEUEING' || g.state === 'ARRIVING_FROM_CAR'
+              );
+              if (barrierGuests.length === 0) {
+                return (
+                  <div className="py-3 px-2 text-center rounded-xl bg-[#1c1238]/70 border border-white/10 space-y-1.5">
+                    <div className="text-[10px] text-purple-200">
+                      All Red Carpet barrier guests have entered the club!
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleSpawnRedCarpetFashionWave}
+                      className="px-3 py-1 rounded-xl bg-gradient-to-r from-cyan-400 to-fuchsia-400 text-slate-950 font-black text-[10px] uppercase cursor-pointer"
+                    >
+                      📸 Summon Red Carpet Fashion Wave
+                    </button>
+                  </div>
+                );
+              }
+
+              return barrierGuests.map((bg) => {
+                const profile = getGuestOutfitRarityProfile(bg);
+                const snapped = Boolean(bg.redCarpetPhotoSnapped);
+                return (
+                  <div
+                    key={bg.id}
+                    className="px-2 py-1.5 rounded-xl bg-[#1d123a]/90 border border-white/15 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {/* Mini Outfit Swatch Avatar */}
+                      <div
+                        className="w-7 h-7 rounded-lg border border-white/40 flex items-center justify-center shrink-0 text-xs shadow-inner"
+                        style={{ backgroundColor: bg.shirtColor }}
+                      >
+                        {profile.badgeEmoji}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] font-black text-white truncate">
+                            {bg.name}
+                          </span>
+                          <span
+                            className="px-1.5 py-0.2 rounded-full text-[8px] font-black uppercase shrink-0"
+                            style={{
+                              backgroundColor: `${profile.colorHex}28`,
+                              color: profile.colorHex,
+                              border: `1px solid ${profile.colorHex}80`,
+                            }}
+                          >
+                            {profile.tier}
+                          </span>
+                        </div>
+                        <div className="text-[9px] text-purple-200 truncate">
+                          {profile.outfitName}
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={snapped}
+                      onClick={() =>
+                        handleSnapRedCarpetGuestPhoto(
+                          bg.id,
+                          bg.name,
+                          profile,
+                          bg.gridX,
+                          bg.gridY
+                        )
+                      }
+                      className={`px-2 py-1 rounded-lg font-black text-[9.5px] uppercase shrink-0 flex flex-col items-center leading-tight cursor-pointer transition-transform active:scale-95 ${
+                        snapped
+                          ? 'bg-emerald-950/70 border border-emerald-400/40 text-emerald-300 cursor-default'
+                          : 'bg-gradient-to-r from-amber-300 via-yellow-300 to-pink-400 text-slate-950 shadow-[0_0_10px_rgba(250,204,21,0.45)]'
+                      }`}
+                    >
+                      <span>{snapped ? '✓ SNAPPED' : '📸 SNAP'}</span>
+                      <span className="text-[8px] font-mono">
+                        +{profile.hypeReward}⚡ +{profile.xpReward}XP
+                      </span>
+                    </button>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+
+          <div className="mt-1.5 pt-1 border-t border-white/10 flex items-center justify-between text-[8.5px] text-purple-200">
+            <span>Tip: Tap guests directly on the Red Carpet barrier!</span>
+            <span className="font-mono text-amber-300">👑45⚡ 💎28⚡ ✨18⚡</span>
+          </div>
+        </div>
+      )}
 
       {/* 1B. 60FPS SVG PARTICLE "HYPE BLAST" OVERLAY */}
       <HypeBlastOverlay blastEvent={hypeBlastEvent} />
@@ -3897,6 +4292,24 @@ export default function App() {
                 <span>PARTY</span>
               </button>
 
+              {/* 'Paparazzi Red Carpet' Interactive Event Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setIsRedCarpetPaparazziOpen((open) => !open);
+                }}
+                title="Paparazzi Red Carpet Event — Snap photos of guests walking the barrier for Outfit-Rarity Hype & XP!"
+                className={`px-2 h-7 rounded-lg border flex items-center gap-1 cursor-pointer shrink-0 transition-all ${
+                  isRedCarpetPaparazziOpen
+                    ? 'bg-gradient-to-r from-amber-300 to-pink-400 text-slate-950 border-white font-black shadow-[0_0_12px_rgba(250,204,21,0.55)]'
+                    : 'bg-[#18102e] text-amber-200 border-amber-400/60 hover:border-cyan-300 font-black'
+                }`}
+              >
+                <span className="text-[10px]">📸</span>
+                <span className="text-[9px] sm:text-[10px] uppercase">CARPET</span>
+              </button>
+
               {/* Build Disco Upgrade Button (Shows Stage Progress or Claimable Bonus!) */}
               <button
                 onClick={() => {
@@ -3954,6 +4367,27 @@ export default function App() {
                 <span className="text-[10px]">🏆</span>
                 <span className="text-[9px] sm:text-[10px] uppercase">
                   {unclaimedQuestCount > 0 ? `${unclaimedQuestCount} READY` : 'QUESTS'}
+                </span>
+              </button>
+
+              {/* Fullscreen Toggle Button in Top HUD Bar */}
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen Mode'}
+                className={`px-2 h-7 rounded-lg border flex items-center gap-1 cursor-pointer shrink-0 transition-all ${
+                  isFullscreen
+                    ? 'bg-cyan-400 text-slate-950 border-white font-black'
+                    : 'bg-[#18102e] text-cyan-300 border-cyan-400/55 hover:border-white font-black'
+                }`}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3 h-3 stroke-[2.6]" />
+                ) : (
+                  <Maximize2 className="w-3 h-3 stroke-[2.6]" />
+                )}
+                <span className="hidden sm:inline text-[9px] uppercase">
+                  {isFullscreen ? 'EXIT' : 'FULL'}
                 </span>
               </button>
             </div>
@@ -6120,7 +6554,25 @@ export default function App() {
                 F{activeFloor}
               </button>
 
-              {/* Eco Thermal Mode & Audio Mute Row */}
+              {/* Fullscreen Mode Toggle */}
+              <button
+                type="button"
+                onClick={() => void handleToggleFullscreen()}
+                className={`w-7 h-6 rounded-md border flex items-center justify-center cursor-pointer ${
+                  isFullscreen
+                    ? 'bg-cyan-400 text-slate-950 border-white'
+                    : 'bg-[#241842] hover:bg-purple-700 border-white/10 text-cyan-300'
+                }`}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Full Screen Landscape Mode'}
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              {/* Cool 60FPS Zero-Heat Browser Mode Toggle */}
               <button
                 type="button"
                 onClick={() => {
@@ -6132,7 +6584,7 @@ export default function App() {
                     ? 'bg-emerald-400 text-slate-950 border-white'
                     : 'bg-[#241842] hover:bg-purple-700 border-white/10 text-emerald-300'
                 }`}
-                title="Toggle Cool / Eco Mode (Prevents iPad & Phone Heating)"
+                title="Toggle Cool 60FPS Mode (Prevents Any Device Heating in Browser Mode)"
               >
                 ❄️
               </button>

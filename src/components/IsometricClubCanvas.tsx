@@ -7,10 +7,12 @@ import {
   DrinkMix,
   FloatingText,
   FloorLevel,
+  getGuestOutfitRarityProfile,
   GuestAgent,
   GuestSeatPosture,
   GuestState,
   isVipBoothCatalogId,
+  OutfitRarityProfile,
   ParkingUpgradeState,
   PlacedItem,
   StaffCatalogItem,
@@ -242,6 +244,9 @@ interface TrafficCarAgent {
   stallIndex?: number;
   parkTimer?: number;
   headlightFlashTimer?: number;
+  yieldState?: 'NONE' | 'STOPPED_WAITING_ONE_CAR' | 'CLEAR_TO_GO';
+  yieldWatchCarId?: string;
+  yieldStopTimer?: number;
 }
 
 interface PedestrianAgent {
@@ -378,6 +383,13 @@ interface IsometricClubCanvasProps {
     celebrityName: string,
     boothUid: string,
     floor: FloorLevel,
+    gridX: number,
+    gridY: number
+  ) => void;
+  onSnapRedCarpetGuestPhoto?: (
+    guestId: string,
+    guestName: string,
+    rarityProfile: OutfitRarityProfile,
     gridX: number,
     gridY: number
   ) => void;
@@ -1320,10 +1332,6 @@ function drawHypeComboStreakOverlay(
 
   ctx.save();
 
-  // Outer neon glow
-  ctx.shadowColor = accentHex;
-  ctx.shadowBlur = (12 + Math.sin(t * 10) * 4) * uiScale;
-
   const bgGrad = ctx.createLinearGradient(x, y, x + badgeW, y + badgeH);
   bgGrad.addColorStop(0, 'rgba(42, 26, 86, 0.54)');
   bgGrad.addColorStop(0.5, 'rgba(64, 34, 118, 0.58)');
@@ -1337,10 +1345,9 @@ function drawHypeComboStreakOverlay(
     badgeH,
     12 * uiScale,
     bgGrad,
-    hexToRgba(accentHex, 0.62),
+    hexToRgba(accentHex, 0.65),
     1.5 * uiScale
   );
-  ctx.shadowBlur = 0;
 
   // Multiplier badge title
   const titleText = isFever
@@ -1548,6 +1555,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
   activeBottleServices,
   onBottleServiceEvent,
   onCelebrityReachedVipBooth,
+  onSnapRedCarpetGuestPhoto,
   cameraZoom,
   cameraResetTick,
   onZoomChange,
@@ -2063,6 +2071,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     activeBottleServices,
     onBottleServiceEvent,
     onCelebrityReachedVipBooth,
+    onSnapRedCarpetGuestPhoto,
     cameraZoom,
     onZoomChange,
     isEcoMode,
@@ -2103,6 +2112,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     activeBottleServices,
     onBottleServiceEvent,
     onCelebrityReachedVipBooth,
+    onSnapRedCarpetGuestPhoto,
     cameraZoom,
     onZoomChange,
     isEcoMode,
@@ -2147,16 +2157,20 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     return { x: gx, y: gy };
   };
 
-  // Dedicated Game Loop with Adaptive Thermal Pacing for iPad & Phone Browsers
+  // Dedicated 60FPS Cool-Running Game Loop with Low-Heat DPR Scaling for All Browsers
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx =
+      canvas.getContext('2d', {
+        alpha: false,
+        desynchronized: true,
+      } as CanvasRenderingContext2DSettings) ||
+      canvas.getContext('2d', { alpha: false });
     if (!ctx) return;
 
     let animId = 0;
     let lastTimeMs = performance.now();
-    let lastPaintTimeMs = 0;
     let spawnAccumulator = 0;
     let particleEmitAccumulator = 0;
     let moodReportAccumulator = 0;
@@ -2164,10 +2178,11 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     let pendingCashDelta = 0;
     let pendingXpDelta = 0;
     let lastReportedQueueCount = -1;
+    let lastReportedCycleTime = '';
 
     let viewportWidth = canvas.clientWidth || window.innerWidth;
     let viewportHeight = canvas.clientHeight || window.innerHeight;
-    let activeDpr = 1.25;
+    let activeDpr = 1.0;
 
     const isCoarsePointerDevice =
       typeof window !== 'undefined' &&
@@ -2177,13 +2192,13 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     const computeOptimalDpr = () => {
       const rawDpr = window.devicePixelRatio || 1;
       if (latestPropsRef.current.isEcoMode) {
+        return 1.0;
+      }
+      // Keep backing-store pixel fill-rate cool in browser mode while maintaining 60fps smoothness
+      if (isCoarsePointerDevice || window.innerWidth <= 1280) {
         return Math.min(rawDpr, 1.15);
       }
-      // On iPad & mobile browsers, cap retina backing store at 1.35x to prevent GPU thermal throttling/heating
-      if (isCoarsePointerDevice || (window.innerWidth <= 1180 && rawDpr > 1.35)) {
-        return Math.min(rawDpr, 1.35);
-      }
-      return Math.min(rawDpr, 1.65);
+      return Math.min(rawDpr, 1.25);
     };
 
     const updateCanvasSize = () => {
@@ -2350,11 +2365,11 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         }
       }
 
-      // 0A. Update Exterior Road Traffic Cars with Strict Non-Overlapping Headway, Real-World Parking Lot Pull-In/Pull-Out, and Customer Car Exit!
+      // 0A. Update Exterior Road Traffic Cars with Strict Non-Overlapping Headway & "Stop First, Pass One Car, and Go" Yield Rules!
       const trafficCars = trafficCarsRef.current;
       const guests = guestsRef.current;
-      const MIN_SAFE_CAR_GAP = 3.45; // Strict minimum grid distance between car centers so vehicles NEVER overlap
-      const SLOW_APPROACH_GAP = 5.1;
+      const MIN_SAFE_CAR_GAP = 4.25; // Strict minimum grid distance between car centers so vehicles NEVER bump
+      const SLOW_APPROACH_GAP = 5.95;
 
       // Ensure there is always an orderly line of departing club patrons waiting outside at the Right-Side Taxi Stand!
       const rightTaxiStandWaiters = guests.filter(
@@ -2396,7 +2411,6 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       }
 
       const spawnCustomerFromParkedCar = (car: TrafficCarAgent, stall: ParkingLotStall) => {
-        // If the exterior queue is already very long (>= 7), let the longest-waiting tail guest walk outside to the Right-Side Taxi Stand line so the newly parked car ALWAYS disembarks its passenger!
         const queuedNow = guests.filter((g) => g.state === 'QUEUEING');
         if (queuedNow.length >= 7) {
           const tailGuest = queuedNow[queuedNow.length - 1];
@@ -2418,12 +2432,23 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         const bouncerStaffCount = props.staffMembers.filter((s) => s.role === 'BOUNCER').length;
         const queueWait = Math.max(0.7, 3.3 - (bouncers + bouncerStaffCount) * 0.62);
         const bubbles: BubbleType[] = ['MUSIC', 'CHAT', 'SPARKLE'];
+        const guestId = `guest_car_${performance.now()}_${Math.random()}`;
+        const pickedShirt = isCeleb
+          ? '#facc15'
+          : SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)];
+        const rarityTier = getGuestOutfitRarityProfile({
+          id: guestId,
+          isCelebrity: isCeleb,
+          shirtColor: pickedShirt,
+        }).tier;
 
         // Customer steps right out of the parked car door onto the parking apron and walks across the crosswalk to the Red Carpet queue!
         guests.push({
-          id: `guest_car_${performance.now()}_${Math.random()}`,
+          id: guestId,
           name: namePool[Math.floor(Math.random() * namePool.length)],
           isCelebrity: isCeleb,
+          outfitRarity: rarityTier,
+          redCarpetPhotoSnapped: false,
           floor: 1,
           targetFloor: 1,
           gridX: stall.gx + 0.26,
@@ -2439,17 +2464,15 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           hype: isCeleb ? 97 : 80 + Math.floor(Math.random() * 18),
           bubble: isCeleb ? 'VIP_CROWN' : bubbles[Math.floor(Math.random() * bubbles.length)],
           bubbleTimer: 5.5,
-          shirtColor: isCeleb
-            ? '#facc15'
-            : SHIRT_COLORS[Math.floor(Math.random() * SHIRT_COLORS.length)],
+          shirtColor: pickedShirt,
           hairColor: HAIR_COLORS[Math.floor(Math.random() * HAIR_COLORS.length)],
           pantsColor: PANTS_COLORS[Math.floor(Math.random() * PANTS_COLORS.length)],
           cashSpent: 0,
           facingDir: 'NW',
           carId: car.id,
           chatText: car.isTaxi
-            ? 'Just hopped out of the taxi! Time to hit the neon floor! 🚕✨'
-            : `Parked in Bay ${stall.label}! Stepping out to the club! 🚗🔥`,
+            ? 'Just hopped out of the taxi! Time to walk the Red Carpet! 🚕📸'
+            : `Parked in Bay ${stall.label}! Walking to the Red Carpet barrier! 🚗✨`,
           chatTimer: 4.5,
         });
 
@@ -2485,10 +2508,11 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             car.gridY = RIGHT_RIDE_HOME_BAY_COORD.y;
             car.carState = 'RIGHT_PICKUP_WAIT';
             car.currentSpeed = 0;
+            car.yieldState = 'NONE';
+            car.yieldWatchCarId = undefined;
             car.headlightFlashTimer = 1.25;
             car.parkTimer = 3.6;
 
-            // Command the front waiting passenger in the outside Right-Side Taxi Stand line to walk to the car door and hop in!
             const waitingGuest = guests.find(
               (g) =>
                 g.carId === 'WAIT_RIGHT_RIDE_SIGN' &&
@@ -2521,9 +2545,41 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           car.parkTimer = (car.parkTimer ?? 3.0) - dt;
           const boardingGuest = guests.find((g) => g.carId === `RIGHT_PICKUP_${car.id}`);
           if (!boardingGuest || (car.parkTimer ?? 0) <= 0) {
-            car.carState = 'CRUISING';
-            car.stopCooldown = 5.5;
-            car.headlightFlashTimer = 0.8;
+            // "Stop First, Pass One Car, and Go" before merging back into RIGHT_SOUTH lane!
+            if (!car.yieldState || car.yieldState === 'NONE') {
+              car.yieldState = 'STOPPED_WAITING_ONE_CAR';
+              car.yieldStopTimer = 0.5;
+              car.headlightFlashTimer = 0.85;
+              const approachingSouth = trafficCars
+                .filter(
+                  (other) =>
+                    other.id !== car.id &&
+                    other.lane === 'RIGHT_SOUTH' &&
+                    other.carState === 'CRUISING' &&
+                    other.gridY > car.gridY - 6.2 &&
+                    other.gridY < car.gridY + 2.2
+                )
+                .sort((a, b) => b.gridY - a.gridY)[0];
+              car.yieldWatchCarId = approachingSouth?.id;
+              continue;
+            }
+
+            car.yieldStopTimer = Math.max(0, (car.yieldStopTimer ?? 0) - dt);
+            if (car.yieldWatchCarId) {
+              const watched = trafficCars.find((o) => o.id === car.yieldWatchCarId);
+              if (watched && watched.gridY < car.gridY + 2.8 && watched.gridY > car.gridY - 6.5) {
+                // Keep stopped while the 1 watched car passes by
+                continue;
+              }
+              car.yieldWatchCarId = undefined;
+            }
+
+            if ((car.yieldStopTimer ?? 0) <= 0) {
+              car.carState = 'CRUISING';
+              car.yieldState = 'NONE';
+              car.stopCooldown = 5.5;
+              car.headlightFlashTimer = 0.8;
+            }
           }
           continue;
         }
@@ -2540,9 +2596,10 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             car.gridY = stall.gy;
             car.carState = 'PARKED';
             car.currentSpeed = 0;
+            car.yieldState = 'NONE';
+            car.yieldWatchCarId = undefined;
             car.headlightFlashTimer = 0.85;
             car.parkTimer = car.isTaxi ? 4.5 : 11 + Math.random() * 9;
-            // Customer exits the car door and walks to the Red Carpet entrance!
             spawnCustomerFromParkedCar(car, stall);
           } else {
             car.gridX += (dx / dist) * pullSpeed;
@@ -2552,7 +2609,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           continue;
         }
 
-        // 2. STATE: PARKED or WAITING_PICKUP (Resting in the marked parking bay until parkTimer expires or a leaving guest walks back to the car)
+        // 2. STATE: PARKED or WAITING_PICKUP (Resting in the marked parking bay; uses "Stop First, Pass One Car, and Go" when ready to leave!)
         if (car.carState === 'PARKED' || car.carState === 'WAITING_PICKUP') {
           car.currentSpeed = 0;
           car.parkTimer = (car.parkTimer ?? 12) - dt;
@@ -2562,52 +2619,90 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           if (hasWalkingGuest) {
             car.carState = 'WAITING_PICKUP';
             car.parkTimer = Math.max(car.parkTimer ?? 2, 1.5);
+            car.yieldState = 'NONE';
+            car.yieldWatchCarId = undefined;
             continue;
           } else if (car.carState === 'WAITING_PICKUP') {
             car.carState = 'PARKED';
           }
 
           if ((car.parkTimer ?? 0) <= 0) {
-            // Check if the Eastbound road lane (gy=13.55) is clear before pulling out of the parking space!
             const mergeTargetX = car.gridX + 0.65;
-            const isLaneBlocked = trafficCars.some(
+            // Step 1: Stop first at the stall exit line and lock onto 1 approaching Eastbound car if one is nearby
+            if (!car.yieldState || car.yieldState === 'NONE') {
+              car.yieldState = 'STOPPED_WAITING_ONE_CAR';
+              car.yieldStopTimer = 0.55;
+              car.headlightFlashTimer = 0.85;
+              const approachingEast = trafficCars
+                .filter(
+                  (other) =>
+                    other.id !== car.id &&
+                    other.lane === 'FRONT_EAST' &&
+                    (other.carState === 'CRUISING' || other.carState === 'PULLING_OUT') &&
+                    other.gridX > mergeTargetX - 6.4 &&
+                    other.gridX < mergeTargetX + 2.4
+                )
+                .sort((a, b) => b.gridX - a.gridX)[0];
+              car.yieldWatchCarId = approachingEast?.id;
+              continue;
+            }
+
+            // Step 2: Wait while the 1 locked car passes; any subsequent trailing car will stop behind mergeTargetX - MIN_SAFE_CAR_GAP to let us go!
+            car.yieldStopTimer = Math.max(0, (car.yieldStopTimer ?? 0) - dt);
+            if (car.yieldWatchCarId) {
+              const watched = trafficCars.find((o) => o.id === car.yieldWatchCarId);
+              if (
+                watched &&
+                watched.carState !== 'PARKED' &&
+                watched.gridX > mergeTargetX - 6.8 &&
+                watched.gridX < mergeTargetX + 2.9
+              ) {
+                continue;
+              }
+              car.yieldWatchCarId = undefined;
+              car.yieldState = 'CLEAR_TO_GO';
+            } else {
+              car.yieldState = 'CLEAR_TO_GO';
+            }
+
+            // Verify no other car is physically occupying the immediate pull-out box
+            const physicalOverlap = trafficCars.some(
               (other) =>
                 other.id !== car.id &&
                 other.lane === 'FRONT_EAST' &&
                 (other.carState === 'CRUISING' ||
                   other.carState === 'PULLING_OUT' ||
                   other.carState === 'PARKING_IN') &&
-                other.gridX > mergeTargetX - 3.9 &&
-                other.gridX < mergeTargetX + 3.1
+                other.gridX > mergeTargetX - 3.6 &&
+                other.gridX < mergeTargetX + 2.8
             );
-            if (!isLaneBlocked) {
+
+            if (!physicalOverlap && (car.yieldStopTimer ?? 0) <= 0) {
               car.carState = 'PULLING_OUT';
-              car.headlightFlashTimer = 0.7;
-            } else {
-              // Wait patiently in the stall until passing traffic clears
-              car.parkTimer = 0.65;
+              car.yieldState = 'NONE';
+              car.yieldWatchCarId = undefined;
+              car.headlightFlashTimer = 0.75;
             }
           }
           continue;
         }
 
-        // 3. STATE: PULLING_OUT (Backing/pulling out of the parking stall into FRONT_EAST road lane gy=13.55 without colliding)
+        // 3. STATE: PULLING_OUT (Smoothly merging out of the parking stall into FRONT_EAST road lane gy=13.55)
         if (car.carState === 'PULLING_OUT') {
           const targetGy = 13.55;
           const targetGx =
             car.stallIndex !== undefined
               ? PARKING_LOT_STALLS[car.stallIndex].gx + 0.85
               : car.gridX + 0.75;
-          // Hold yield if an Eastbound car suddenly approached while pulling out
-          const closeTraffic = trafficCars.some(
+          const closeAheadTraffic = trafficCars.some(
             (other) =>
               other.id !== car.id &&
               other.lane === 'FRONT_EAST' &&
-              other.carState === 'CRUISING' &&
-              other.gridX > car.gridX - 3.3 &&
-              other.gridX < car.gridX + 2.4
+              (other.carState === 'CRUISING' || other.carState === 'PULLING_OUT') &&
+              other.gridX >= car.gridX - 1.2 &&
+              other.gridX < car.gridX + MIN_SAFE_CAR_GAP
           );
-          if (closeTraffic && car.gridY < 12.7) {
+          if (closeAheadTraffic) {
             car.currentSpeed = 0;
             continue;
           }
@@ -2621,7 +2716,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             car.carState = 'CRUISING';
             car.stallIndex = undefined;
             car.stopCooldown = 6.0;
-            car.currentSpeed = car.speed * 0.75;
+            car.currentSpeed = car.speed * 0.8;
           } else {
             car.gridX += (dx / dist) * mergeStep;
             car.gridY += (dy / dist) * mergeStep;
@@ -2630,11 +2725,10 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           continue;
         }
 
-        // 4. STATE: CRUISING along the avenue with intelligent car-following distance, Right-Side Ride Home Pickup, & automatic parking lot entry
+        // 4. STATE: CRUISING along the avenue with "Stop First, Pass One Car, and Go" at intersections & merges
         if (car.lane === 'RIGHT_SOUTH') {
           car.gridX = 12.35;
 
-          // Check if a passenger is waiting outside in line at the Right-Side Taxi Stand!
           const waitingAtRightSign = guests.find(
             (g) =>
               g.carId === 'WAIT_RIGHT_RIDE_SIGN' &&
@@ -2662,8 +2756,69 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             continue;
           }
 
-          // Car-following headway check on the Right-Side Road (+Y direction)
+          // 4A-Intersection: "Stop First, Pass One Car, and Go" before crossing FRONT_EAST (gy=13.55) & FRONT_WEST (gy=14.72) at gx=12.35!
+          const INTERSECTION_STOP_Y = 10.35;
+          if (car.gridY >= INTERSECTION_STOP_Y - 0.65 && car.gridY <= INTERSECTION_STOP_Y + 0.25) {
+            if (!car.yieldState || car.yieldState === 'NONE') {
+              car.yieldState = 'STOPPED_WAITING_ONE_CAR';
+              car.yieldStopTimer = 0.48;
+              car.currentSpeed = 0;
+              car.headlightFlashTimer = 0.65;
+              // Check if an Eastbound or Westbound car is currently approaching/crossing the intersection
+              const crossingCar = trafficCars.find(
+                (other) =>
+                  other.id !== car.id &&
+                  ((other.lane === 'FRONT_EAST' &&
+                    other.carState === 'CRUISING' &&
+                    other.gridX >= 7.2 &&
+                    other.gridX <= 14.2) ||
+                    (other.lane === 'FRONT_WEST' &&
+                      other.carState === 'CRUISING' &&
+                      other.gridX >= 10.4 &&
+                      other.gridX <= 16.4))
+              );
+              car.yieldWatchCarId = crossingCar?.id;
+              continue;
+            }
+          }
+
+          if (car.yieldState === 'STOPPED_WAITING_ONE_CAR') {
+            car.currentSpeed = 0;
+            car.yieldStopTimer = Math.max(0, (car.yieldStopTimer ?? 0) - dt);
+            if (car.yieldWatchCarId) {
+              const watched = trafficCars.find((o) => o.id === car.yieldWatchCarId);
+              const stillCrossing =
+                watched &&
+                ((watched.lane === 'FRONT_EAST' &&
+                  watched.gridX >= 6.8 &&
+                  watched.gridX <= 14.5) ||
+                  (watched.lane === 'FRONT_WEST' &&
+                    watched.gridX >= 10.1 &&
+                    watched.gridX <= 16.6));
+              if (stillCrossing) {
+                continue;
+              }
+              car.yieldWatchCarId = undefined;
+            }
+
+            // Ensure no car is currently right inside the intersection box [10.0..14.6]
+            const boxOccupied = trafficCars.some(
+              (other) =>
+                other.id !== car.id &&
+                (other.lane === 'FRONT_EAST' || other.lane === 'FRONT_WEST') &&
+                other.gridX >= 10.1 &&
+                other.gridX <= 14.5
+            );
+            if (!boxOccupied && (car.yieldStopTimer ?? 0) <= 0) {
+              car.yieldState = 'CLEAR_TO_GO';
+            } else {
+              continue;
+            }
+          }
+
+          // Car-following headway check on the Right-Side Road (+Y direction), including cars in RIGHT_PICKUP_IN / RIGHT_PICKUP_WAIT
           let minAheadGap = Infinity;
+          let leadCarSpeed = car.speed;
           for (let j = 0; j < trafficCars.length; j++) {
             if (j === cIdx) continue;
             const other = trafficCars[j];
@@ -2671,19 +2826,37 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             const gap = other.gridY - car.gridY;
             if (gap > 0 && gap < minAheadGap) {
               minAheadGap = gap;
+              leadCarSpeed = other.currentSpeed ?? 0;
             }
           }
 
-          const desiredSpeed = minAheadGap < MIN_SAFE_CAR_GAP ? 0 : car.speed;
-          const prevSpeed = car.currentSpeed ?? car.speed;
-          car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 7.5);
-          car.gridY += car.currentSpeed * dt;
+          if (minAheadGap <= MIN_SAFE_CAR_GAP) {
+            car.currentSpeed = 0;
+            if (minAheadGap < MIN_SAFE_CAR_GAP - 0.05) {
+              car.gridY -= Math.min(0.25, (MIN_SAFE_CAR_GAP - minAheadGap) * 0.5);
+            }
+          } else {
+            let desiredSpeed = car.speed;
+            if (minAheadGap < SLOW_APPROACH_GAP) {
+              const blend =
+                (minAheadGap - MIN_SAFE_CAR_GAP) / (SLOW_APPROACH_GAP - MIN_SAFE_CAR_GAP);
+              desiredSpeed = Math.min(
+                car.speed,
+                leadCarSpeed * 0.75 + (car.speed - leadCarSpeed * 0.75) * blend
+              );
+            }
+            const prevSpeed = car.currentSpeed ?? 0;
+            car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 8.5);
+            car.gridY += car.currentSpeed * dt;
+          }
 
-          if (car.gridY > 13.8) {
+          if (car.gridY > 15.6) {
+            car.yieldState = 'NONE';
+            car.yieldWatchCarId = undefined;
             let minRightY = -4.5;
             for (let j = 0; j < trafficCars.length; j++) {
               if (j !== cIdx && trafficCars[j].lane === 'RIGHT_SOUTH') {
-                minRightY = Math.min(minRightY, trafficCars[j].gridY - MIN_SAFE_CAR_GAP - 0.8);
+                minRightY = Math.min(minRightY, trafficCars[j].gridY - MIN_SAFE_CAR_GAP - 1.1);
               }
             }
             car.gridY = Math.min(-4.5 - Math.random() * 1.4, minRightY);
@@ -2691,7 +2864,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         } else if (car.lane === 'FRONT_EAST') {
           car.gridY = 13.55;
 
-          // 4B. Check if this cruising Eastbound car should pull into an open parking stall to park & let a customer out!
+          // 4B. Check if this cruising Eastbound car should pull into an open parking stall
           if (car.stopCooldown <= 0) {
             const occupiedStalls = new Set<number>();
             for (let k = 0; k < trafficCars.length; k++) {
@@ -2704,10 +2877,9 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             for (let s = 0; s < PARKING_LOT_STALLS.length; s++) {
               const stall = PARKING_LOT_STALLS[s];
               if (occupiedStalls.has(stall.idx)) continue;
-              // Taxis love the TAXI drop bay (idx 1) or any open bay; regular cars take P1..P4
               if (stall.isTaxiDrop && !car.isTaxi && occupiedStalls.size < 3) continue;
               const approachDx = stall.gx - car.gridX;
-              if (approachDx >= 0.45 && approachDx <= 1.25) {
+              if (approachDx >= 0.45 && approachDx <= 1.15) {
                 car.carState = 'PARKING_IN';
                 car.stallIndex = stall.idx;
                 car.headlightFlashTimer = 0.6;
@@ -2717,7 +2889,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             if (car.carState === 'PARKING_IN') continue;
           }
 
-          // Strict Non-Overlapping Car-Following Check for Eastbound Lane (+X direction)
+          // Strict Non-Overlapping Car-Following + Yield to any parked car that has already passed 1 car ('CLEAR_TO_GO') or a Southbound car crossing the intersection!
           let minAheadGap = Infinity;
           let leadCarSpeed = car.speed;
           for (let j = 0; j < trafficCars.length; j++) {
@@ -2727,41 +2899,60 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
               other.lane === 'FRONT_EAST' &&
               (other.carState === 'CRUISING' ||
                 other.carState === 'PULLING_OUT' ||
-                (other.carState === 'PARKING_IN' && other.gridY > 12.65));
-            if (!inEastCorridor) continue;
-            const gap = other.gridX - car.gridX;
-            if (gap > 0 && gap < minAheadGap) {
-              minAheadGap = gap;
-              leadCarSpeed = other.currentSpeed ?? other.speed;
+                (other.carState === 'PARKING_IN' && other.gridY > 12.45) ||
+                (other.carState === 'PARKED' && other.yieldState === 'CLEAR_TO_GO'));
+            if (inEastCorridor) {
+              const targetOtherX =
+                other.carState === 'PARKED' ? other.gridX + 0.65 : other.gridX;
+              const gap = targetOtherX - car.gridX;
+              if (gap > 0 && gap < minAheadGap) {
+                minAheadGap = gap;
+                leadCarSpeed =
+                  other.carState === 'PARKED' ? 0 : other.currentSpeed ?? other.speed;
+              }
+            }
+
+            // Also yield at the intersection stop line (gx = 8.9) if a RIGHT_SOUTH car is crossing ('CLEAR_TO_GO')
+            if (
+              other.lane === 'RIGHT_SOUTH' &&
+              other.yieldState === 'CLEAR_TO_GO' &&
+              other.gridY >= 10.1 &&
+              other.gridY <= 15.0 &&
+              car.gridX < 10.2
+            ) {
+              const gapToIntersection = 12.35 - car.gridX;
+              if (gapToIntersection > 0 && gapToIntersection < minAheadGap) {
+                minAheadGap = gapToIntersection;
+                leadCarSpeed = 0;
+              }
             }
           }
 
-          let desiredSpeed = car.speed;
-          if (minAheadGap < MIN_SAFE_CAR_GAP) {
-            desiredSpeed = 0;
-            // Hard safety clamp so two cars in the same lane never overlap even by a pixel
-            if (minAheadGap < MIN_SAFE_CAR_GAP - 0.15) {
-              car.gridX -= (MIN_SAFE_CAR_GAP - minAheadGap) * 0.35;
+          if (minAheadGap <= MIN_SAFE_CAR_GAP) {
+            car.currentSpeed = 0;
+            if (minAheadGap < MIN_SAFE_CAR_GAP - 0.05) {
+              car.gridX -= Math.min(0.25, (MIN_SAFE_CAR_GAP - minAheadGap) * 0.5);
             }
-          } else if (minAheadGap < SLOW_APPROACH_GAP) {
-            const blend =
-              (minAheadGap - MIN_SAFE_CAR_GAP) / (SLOW_APPROACH_GAP - MIN_SAFE_CAR_GAP);
-            desiredSpeed = Math.min(
-              car.speed,
-              leadCarSpeed * 0.85 + (car.speed - leadCarSpeed * 0.85) * blend
-            );
+          } else {
+            let desiredSpeed = car.speed;
+            if (minAheadGap < SLOW_APPROACH_GAP) {
+              const blend =
+                (minAheadGap - MIN_SAFE_CAR_GAP) / (SLOW_APPROACH_GAP - MIN_SAFE_CAR_GAP);
+              desiredSpeed = Math.min(
+                car.speed,
+                leadCarSpeed * 0.75 + (car.speed - leadCarSpeed * 0.75) * blend
+              );
+            }
+            const prevSpeed = car.currentSpeed ?? 0;
+            car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 8.5);
+            car.gridX += car.currentSpeed * dt;
           }
 
-          const prevSpeed = car.currentSpeed ?? car.speed;
-          car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 7.5);
-          car.gridX += car.currentSpeed * dt;
-
-          // Wrap around at far right of street, ensuring spawn position is at least MIN_SAFE_CAR_GAP behind the rear-most Eastbound car
-          if (car.gridX > 16.8) {
+          if (car.gridX > 17.2) {
             let minEastX = -7.5;
             for (let j = 0; j < trafficCars.length; j++) {
               if (j !== cIdx && trafficCars[j].lane === 'FRONT_EAST') {
-                minEastX = Math.min(minEastX, trafficCars[j].gridX - MIN_SAFE_CAR_GAP - 0.8);
+                minEastX = Math.min(minEastX, trafficCars[j].gridX - MIN_SAFE_CAR_GAP - 1.1);
               }
             }
             car.gridX = Math.min(-7.5 - Math.random() * 1.6, minEastX);
@@ -2769,47 +2960,64 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         } else if (car.lane === 'FRONT_WEST') {
           car.gridY = 14.72;
 
-          // Strict Non-Overlapping Car-Following Check for Westbound Lane (-X direction)
+          // Strict Non-Overlapping Car-Following Check for Westbound Lane (-X direction) + Intersection Yield
           let minAheadGap = Infinity;
           let leadCarSpeed = car.speed;
           for (let j = 0; j < trafficCars.length; j++) {
             if (j === cIdx) continue;
             const other = trafficCars[j];
-            if (other.lane !== 'FRONT_WEST') continue;
-            const gap = car.gridX - other.gridX;
-            if (gap > 0 && gap < minAheadGap) {
-              minAheadGap = gap;
-              leadCarSpeed = other.currentSpeed ?? other.speed;
-            }
-          }
-
-          let desiredSpeed = car.speed;
-          if (minAheadGap < MIN_SAFE_CAR_GAP) {
-            desiredSpeed = 0;
-            if (minAheadGap < MIN_SAFE_CAR_GAP - 0.15) {
-              car.gridX += (MIN_SAFE_CAR_GAP - minAheadGap) * 0.35;
-            }
-          } else if (minAheadGap < SLOW_APPROACH_GAP) {
-            const blend =
-              (minAheadGap - MIN_SAFE_CAR_GAP) / (SLOW_APPROACH_GAP - MIN_SAFE_CAR_GAP);
-            desiredSpeed = Math.min(
-              car.speed,
-              leadCarSpeed * 0.85 + (car.speed - leadCarSpeed * 0.85) * blend
-            );
-          }
-
-          const prevSpeed = car.currentSpeed ?? car.speed;
-          car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 7.5);
-          car.gridX -= car.currentSpeed * dt;
-
-          if (car.gridX < -7.8) {
-            let maxWestX = 16.5;
-            for (let j = 0; j < trafficCars.length; j++) {
-              if (j !== cIdx && trafficCars[j].lane === 'FRONT_WEST') {
-                maxWestX = Math.max(maxWestX, trafficCars[j].gridX + MIN_SAFE_CAR_GAP + 0.8);
+            if (other.lane === 'FRONT_WEST') {
+              const gap = car.gridX - other.gridX;
+              if (gap > 0 && gap < minAheadGap) {
+                minAheadGap = gap;
+                leadCarSpeed = other.currentSpeed ?? other.speed;
               }
             }
-            car.gridX = Math.max(16.5 + Math.random() * 1.6, maxWestX);
+
+            // Yield at the Westbound intersection stop line (gx = 15.8) if a RIGHT_SOUTH car is crossing ('CLEAR_TO_GO')
+            if (
+              other.lane === 'RIGHT_SOUTH' &&
+              other.yieldState === 'CLEAR_TO_GO' &&
+              other.gridY >= 10.1 &&
+              other.gridY <= 15.3 &&
+              car.gridX > 14.2
+            ) {
+              const gapToIntersection = car.gridX - 12.35;
+              if (gapToIntersection > 0 && gapToIntersection < minAheadGap) {
+                minAheadGap = gapToIntersection;
+                leadCarSpeed = 0;
+              }
+            }
+          }
+
+          if (minAheadGap <= MIN_SAFE_CAR_GAP) {
+            car.currentSpeed = 0;
+            if (minAheadGap < MIN_SAFE_CAR_GAP - 0.05) {
+              car.gridX += Math.min(0.25, (MIN_SAFE_CAR_GAP - minAheadGap) * 0.5);
+            }
+          } else {
+            let desiredSpeed = car.speed;
+            if (minAheadGap < SLOW_APPROACH_GAP) {
+              const blend =
+                (minAheadGap - MIN_SAFE_CAR_GAP) / (SLOW_APPROACH_GAP - MIN_SAFE_CAR_GAP);
+              desiredSpeed = Math.min(
+                car.speed,
+                leadCarSpeed * 0.75 + (car.speed - leadCarSpeed * 0.75) * blend
+              );
+            }
+            const prevSpeed = car.currentSpeed ?? 0;
+            car.currentSpeed = prevSpeed + (desiredSpeed - prevSpeed) * Math.min(1, dt * 8.5);
+            car.gridX -= car.currentSpeed * dt;
+          }
+
+          if (car.gridX < -7.8) {
+            let maxWestX = 16.8;
+            for (let j = 0; j < trafficCars.length; j++) {
+              if (j !== cIdx && trafficCars[j].lane === 'FRONT_WEST') {
+                maxWestX = Math.max(maxWestX, trafficCars[j].gridX + MIN_SAFE_CAR_GAP + 1.1);
+              }
+            }
+            car.gridX = Math.max(16.8 + Math.random() * 1.6, maxWestX);
           }
         }
       }
@@ -3606,6 +3814,13 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
 
       for (let i = guests.length - 1; i >= 0; i--) {
         const guest = guests[i];
+
+        if ((guest.paparazziFlashTimer ?? 0) > 0) {
+          guest.paparazziFlashTimer = Math.max(0, (guest.paparazziFlashTimer ?? 0) - dt);
+        }
+        if (!guest.outfitRarity) {
+          guest.outfitRarity = getGuestOutfitRarityProfile(guest).tier;
+        }
 
         // If the guest is QUEUEING on the Red Carpet:
         if (guest.state === 'QUEUEING') {
@@ -4810,9 +5025,10 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         g.isWhale = !isExteriorGuestState(g.state) && g.cashSpent > avgClubSpend && g.cashSpent > 0;
       }
 
-      // 2D. Periodically report all Sprite Moods (throttled to 1.6s so touch clicks inside the Mood Panel never get interrupted by DOM rebuilds)
+      // 2D. Periodically report Sprite Moods only when needed (throttled to avoid background DOM/GC churn)
       moodReportAccumulator += dt;
-      if (moodReportAccumulator >= 1.6 && props.onSpriteMoodListReport) {
+      const moodInterval = props.selectedSpriteId ? 1.5 : 3.5;
+      if (moodReportAccumulator >= moodInterval && props.onSpriteMoodListReport) {
         moodReportAccumulator = 0;
         const moodList = buildAllSpritesMoodSnapshot(
           guests,
@@ -4906,25 +5122,20 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       }
 
       const props = latestPropsRef.current;
-      // Adaptive Thermal Frame Pacing: ~42fps in Eco Mode, ~48fps on iPad/phone touch browser, 60fps on desktop
-      const minFrameIntervalMs = props.isEcoMode
-        ? 23.5
-        : isCoarsePointerDevice
-        ? 19.5
-        : 0;
-      if (minFrameIntervalMs > 0 && timeMs - lastPaintTimeMs < minFrameIntervalMs) {
+      // Pause canvas simulation when game is paused (e.g., portrait rotate screen active) so device stays completely cool
+      if (!props.isPlaying) {
+        lastTimeMs = timeMs;
         animId = requestAnimationFrame(renderFrame);
         return;
       }
-      lastPaintTimeMs = timeMs;
 
       const rawDt = (timeMs - lastTimeMs) * 0.001;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.055);
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       lastTimeMs = timeMs;
 
       stepSimulation60fps(dt);
 
-      if (props.isPlaying && typeof props.dayNightOverrideHour !== 'number') {
+      if (typeof props.dayNightOverrideHour !== 'number') {
         gameHourRef.current = (gameHourRef.current + dt * 0.32) % 24;
       }
 
@@ -4932,15 +5143,18 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
       const moodProfile = getClubMoodLightingProfile(props.activeGenre);
 
       cycleReportTimer += dt;
-      if (cycleReportTimer >= 1.8 && props.onCycleTimeReport) {
+      if (cycleReportTimer >= 2.0 && props.onCycleTimeReport) {
         cycleReportTimer = 0;
-        props.onCycleTimeReport({
-          hour: cycle.hour,
-          formattedTime: cycle.formattedTime,
-          phaseLabel: cycle.phaseLabel,
-          nightIntensity: cycle.nightIntensity,
-          emissiveMultiplier: cycle.emissiveMultiplier,
-        });
+        if (cycle.formattedTime !== lastReportedCycleTime) {
+          lastReportedCycleTime = cycle.formattedTime;
+          props.onCycleTimeReport({
+            hour: cycle.hour,
+            formattedTime: cycle.formattedTime,
+            phaseLabel: cycle.phaseLabel,
+            nightIntensity: cycle.nightIntensity,
+            emissiveMultiplier: cycle.emissiveMultiplier,
+          });
+        }
       }
 
       const targetDpr = computeOptimalDpr();
@@ -5764,6 +5978,57 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
               t,
               activeBpm
             );
+
+            // 'Paparazzi Red Carpet' Interactive Camera Viewfinder & Shutter Flash on guests walking the Red Carpet barrier!
+            if (qg.state === 'QUEUEING' || qg.state === 'ARRIVING_FROM_CAR') {
+              const sx = originX + (qx - qy) * (tileW / 2);
+              const sy = streetOriginY + (qx + qy) * (tileH / 2);
+              const rarity = getGuestOutfitRarityProfile(qg);
+
+              // 1. Active Camera Shutter Flash Burst & Golden Viewfinder Corner Brackets when snapped!
+              if ((qg.paparazziFlashTimer ?? 0) > 0) {
+                const flashProg = Math.min(1, (qg.paparazziFlashTimer ?? 0) / 0.9);
+                ctx.save();
+                ctx.globalAlpha = flashProg * 0.85;
+                ctx.fillStyle = '#ffffff';
+                ctx.beginPath();
+                ctx.arc(sx, sy - 16 * scale, (14 + (1 - flashProg) * 14) * scale, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.strokeStyle = rarity.colorHex;
+                ctx.lineWidth = 2.0 * scale;
+                const fw = 15 * scale;
+                const fh = 22 * scale;
+                ctx.strokeRect(sx - fw * 0.5, sy - 27 * scale, fw, fh);
+                ctx.restore();
+              } else if (!qg.redCarpetPhotoSnapped) {
+                // 2. Subtle Floating Camera + Outfit Rarity Icon above unsnapped Red Carpet guests
+                const bobY = Math.sin(t * 4.5 + qx * 2) * 1.8 * scale;
+                const badgeY = sy - 39 * scale + bobY;
+                const badgeText = `📸${rarity.badgeEmoji}`;
+                ctx.save();
+                const pillW = 24 * scale;
+                const pillH = 11 * scale;
+                fillStrokeRoundedRect(
+                  ctx,
+                  sx - pillW * 0.5,
+                  badgeY - pillH * 0.5,
+                  pillW,
+                  pillH,
+                  pillH * 0.5,
+                  'rgba(32, 22, 64, 0.52)',
+                  hexToRgba(rarity.colorHex, 0.72),
+                  1.1 * scale
+                );
+                ctx.font = `700 ${Math.max(7, Math.round(7.8 * scale))}px "Outfit", sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = '#ffffff';
+                ctx.fillText(badgeText, sx, badgeY + 0.5 * scale);
+                ctx.restore();
+              }
+            }
+
             if (props.selectedSpriteId === qg.id) {
               const info = computeGuestMoodInfo(
                 qg,
@@ -6078,11 +6343,10 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         ctx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = 'rgba(12, 8, 28, 0.7)';
-        ctx.shadowBlur = 2.5 * scale;
+        ctx.fillStyle = 'rgba(12, 8, 28, 0.65)';
+        ctx.fillText(compactTip, sx + 0.8, sy + 0.8);
         ctx.fillStyle = brightenHexColor(ft.color || '#fef08a', 0.48);
         ctx.fillText(compactTip, sx, sy);
-        ctx.shadowBlur = 0;
         ctx.restore();
       }
 
@@ -6129,11 +6393,8 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             1
           );
 
-          ctx.shadowColor = 'rgba(12, 8, 28, 0.6)';
-          ctx.shadowBlur = 3;
           ctx.fillStyle = readableCol;
           ctx.fillText(shortBanner, bx, by + 0.5);
-          ctx.shadowBlur = 0;
           ctx.restore();
         }
       }
@@ -6485,6 +6746,34 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         const streetZOffset = props.activeFloor >= 2 ? -(props.activeFloor - 1) * 92 * scale : 0;
         const streetOriginY = originY - streetZOffset;
 
+        // 0B. 'Paparazzi Red Carpet' Direct Photo Snap Check: tapping any unsnapped guest walking the Red Carpet barrier snaps their photo for Outfit-Rarity Hype & XP!
+        const redCarpetGuests = guestsRef.current.filter(
+          (g) =>
+            (g.state === 'QUEUEING' || g.state === 'ARRIVING_FROM_CAR') &&
+            !g.redCarpetPhotoSnapped
+        );
+        for (const rcg of redCarpetGuests) {
+          const gsx = originX + (rcg.gridX - rcg.gridY) * (tileW / 2);
+          const gsy = streetOriginY + (rcg.gridX + rcg.gridY) * (tileH / 2) - 22 * scale;
+          if (Math.hypot(sx - gsx, sy - gsy) <= 28 * scale) {
+            rcg.redCarpetPhotoSnapped = true;
+            rcg.paparazziFlashTimer = 0.9;
+            rcg.bubble = rcg.isCelebrity ? 'VIP_CROWN' : 'SPARKLE';
+            rcg.bubbleTimer = 4.5;
+            const profile = getGuestOutfitRarityProfile(rcg);
+            rcg.chatText = `📸 Red Carpet Paparazzi snapped my ${profile.label} fit! (+${profile.hypeReward}⚡ +${profile.xpReward} XP)`;
+            rcg.chatTimer = 4.5;
+            props.onSnapRedCarpetGuestPhoto?.(
+              rcg.id,
+              rcg.name,
+              profile,
+              rcg.gridX,
+              rcg.gridY
+            );
+            return;
+          }
+        }
+
         const tappedMood = findTappedSpriteMoodAtScreenPoint(
           sx,
           sy,
@@ -6801,8 +7090,8 @@ function drawBackgroundMusicSpectrumVisualizer(
       }
     }
 
-    // 3. Panoramic Mirrored Sky Equalizer Pillars behind the Skyline Silhouettes
-    const totalBars = isEcoMode ? 20 : 32;
+    // 3. Panoramic Mirrored Sky Equalizer Pillars behind the Skyline Silhouettes (Zero-Gradient Fast 60FPS Fills)
+    const totalBars = isEcoMode ? 16 : 24;
     const totalSpanW = 1080 * scale;
     const slotW = totalSpanW / totalBars;
     const barW = slotW * 0.56;
@@ -6837,27 +7126,22 @@ function drawBackgroundMusicSpectrumVisualizer(
           ? secondaryHex
           : accentHex;
 
-      const barAlpha = Math.min(0.24, 0.06 + barLevel * 0.16);
-      const barGrad = ctx.createLinearGradient(bx, by, bx, baseLineY);
-      barGrad.addColorStop(0, hexToRgba(barColor, barAlpha));
-      barGrad.addColorStop(0.55, hexToRgba(barColor, barAlpha * 0.55));
-      barGrad.addColorStop(1, hexToRgba(barColor, 0));
-
-      ctx.fillStyle = barGrad;
-      ctx.fillRect(bx, by, barW, barH);
+      const barAlpha = Math.min(0.22, 0.05 + barLevel * 0.14);
+      ctx.fillStyle = hexToRgba(barColor, barAlpha * 0.55);
+      ctx.fillRect(bx, by, barW, barH * 0.72);
 
       // Subtle glowing top crest on active equalizer bar
-      ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.32, barAlpha * 1.15));
+      ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.3, barAlpha * 1.15));
       ctx.fillRect(bx, by, barW, 1.8 * scale);
 
       // Floating Peak-Hold LED Cap above each sky spectrum pillar
-      ctx.fillStyle = hexToRgba(barColor, Math.min(0.38, 0.12 + bgSkyPeakHolds[i] * 0.24));
+      ctx.fillStyle = hexToRgba(barColor, Math.min(0.36, 0.12 + bgSkyPeakHolds[i] * 0.22));
       ctx.fillRect(bx, peakY, barW, 2.2 * scale);
     }
 
-    // 4. Floating Harmonic Frequency Bokeh Motes in the Upper Night Sky
+    // 4. Floating Harmonic Frequency Bokeh Motes in the Upper Night Sky (Zero-Gradient Fast Circles)
     if (!isEcoMode) {
-      const moteCount = 14;
+      const moteCount = 10;
       for (let m = 0; m < moteCount; m++) {
         const bVal = spectrumBands[(m * 2) % bandCount] ?? 0.2;
         const driftX =
@@ -6866,27 +7150,16 @@ function drawBackgroundMusicSpectrumVisualizer(
           Math.cos(t * 0.7 + m) * 14 * scale;
         const cycleY = ((t * (10 + (m % 4) * 3) + m * 47) % 190) * scale;
         const driftY = originY - 195 * scale - cycleY;
-        const radius = (2.2 + (m % 3) * 1.4 + bVal * 3.8 + highEnergy * 2.2) * scale;
+        const radius = (2.2 + (m % 3) * 1.3 + bVal * 3.4 + highEnergy * 1.8) * scale;
         const moteColor = m % 3 === 0 ? primaryHex : m % 3 === 1 ? secondaryHex : accentHex;
         const moteAlpha =
-          (0.06 + bVal * 0.14 + highEnergy * 0.08) *
+          (0.05 + bVal * 0.12 + highEnergy * 0.06) *
           Math.sin((cycleY / (190 * scale)) * Math.PI);
 
         if (moteAlpha > 0.015) {
-          const moteGrad = ctx.createRadialGradient(
-            driftX,
-            driftY,
-            0,
-            driftX,
-            driftY,
-            radius * 2.2
-          );
-          moteGrad.addColorStop(0, hexToRgba('#ffffff', moteAlpha * 0.9));
-          moteGrad.addColorStop(0.4, hexToRgba(moteColor, moteAlpha * 0.7));
-          moteGrad.addColorStop(1, hexToRgba(moteColor, 0));
-          ctx.fillStyle = moteGrad;
+          ctx.fillStyle = hexToRgba(moteColor, moteAlpha * 0.55);
           ctx.beginPath();
-          ctx.arc(driftX, driftY, radius * 2.2, 0, Math.PI * 2);
+          ctx.arc(driftX, driftY, radius * 1.5, 0, Math.PI * 2);
           ctx.fill();
         }
       }
@@ -6908,9 +7181,9 @@ function drawBackgroundMusicSpectrumVisualizer(
       apexPt.y,
       haloRadius
     );
-    const haloAlpha = Math.min(0.32, 0.12 + kickEnergy * 0.12 + bassEnergy * 0.08);
+    const haloAlpha = Math.min(0.28, 0.1 + kickEnergy * 0.1 + bassEnergy * 0.07);
     haloGrad.addColorStop(0, hexToRgba(primaryHex, haloAlpha));
-    haloGrad.addColorStop(0.5, hexToRgba(secondaryHex, haloAlpha * 0.55));
+    haloGrad.addColorStop(0.5, hexToRgba(secondaryHex, haloAlpha * 0.5));
     haloGrad.addColorStop(1, hexToRgba(secondaryHex, 0));
     ctx.fillStyle = haloGrad;
     ctx.beginPath();
@@ -6918,7 +7191,7 @@ function drawBackgroundMusicSpectrumVisualizer(
     ctx.fill();
 
     // 2. Isometric Dual-Wing Rear Spectrum Equalizer rising behind the back-left & back-right club roofline
-    const wingBars = 12;
+    const wingBars = isEcoMode ? 8 : 12;
     const baseWallZ = 52 * scale; // Top of the cutaway back walls
     const maxExtraH = 54 * scale;
 
@@ -6963,20 +7236,10 @@ function drawBackgroundMusicSpectrumVisualizer(
         const pillW = 8.5 * scale;
         const barColor =
           i < 4 ? primaryHex : i < 8 ? secondaryHex : accentHex;
-        const alpha = Math.min(0.3, 0.09 + level * 0.2);
+        const alpha = Math.min(0.26, 0.08 + level * 0.16);
 
-        const pillGrad = ctx.createLinearGradient(
-          basePt.x,
-          topPt.y,
-          basePt.x,
-          basePt.y
-        );
-        pillGrad.addColorStop(0, hexToRgba(barColor, alpha));
-        pillGrad.addColorStop(0.65, hexToRgba(barColor, alpha * 0.48));
-        pillGrad.addColorStop(1, hexToRgba(barColor, 0.02));
-
-        // Isometric-slanted spectrum pillar rising behind the club roofline
-        ctx.fillStyle = pillGrad;
+        // Isometric-slanted spectrum pillar rising behind the club roofline (fast flat fill without gradient churn)
+        ctx.fillStyle = hexToRgba(barColor, alpha * 0.65);
         ctx.beginPath();
         ctx.roundRect(
           topPt.x - pillW * 0.5,
@@ -6988,7 +7251,7 @@ function drawBackgroundMusicSpectrumVisualizer(
         ctx.fill();
 
         // Bright peak-hold capsule hovering above each rear wall spectrum pillar
-        ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.45, 0.16 + bgWingPeakHolds[holdIdx] * 0.28));
+        ctx.fillStyle = hexToRgba('#ffffff', Math.min(0.42, 0.14 + bgWingPeakHolds[holdIdx] * 0.26));
         ctx.beginPath();
         ctx.roundRect(
           holdPt.x - pillW * 0.42,
@@ -8176,27 +8439,131 @@ function drawIllustratedParkingAndStreet(
   ctx.textAlign = 'center';
   ctx.fillText('TAXI STAND', lmSignX, boardY + boardH + 8.0 * scale);
 
-  // 5. Sleek Flush-Mounted Neon LED Entrance Threshold Strip (Red carpet slab removed per user request)
+  // 5. Plush VIP Red Carpet Entrance Runner & Back-Row Crowd Control Barrier at the Front Entrance (gx = -1.65..3.05, gy = 10.02..10.86)
   const ledPulse = 0.72 + Math.sin(t * 4.2) * 0.28;
-  const thresholdPts = [
-    { gx: 1.4, gy: 10.02 },
-    { gx: 3.3, gy: 10.02 },
-    { gx: 3.3, gy: 10.48 },
-    { gx: 1.4, gy: 10.48 },
-  ];
-  ctx.beginPath();
-  thresholdPts.forEach((pt, idx) => {
-    const sx = originX + (pt.gx - pt.gy) * halfW;
-    const sy = originY + (pt.gx + pt.gy) * halfH;
-    if (idx === 0) ctx.moveTo(sx, sy);
-    else ctx.lineTo(sx, sy);
+  const ropeTier = Math.max(1, _parkingState?.ropeTier || 1);
+
+  // 5A-1. Main Sidewalk Red Carpet Runner (under the queued guests along gy = 10.04..10.86)
+  const carpetLeftGx = -1.65;
+  const carpetRightGx = 3.02;
+  const carpetBackGy = 10.04;
+  const carpetFrontGy = 10.86;
+  const toIso = (gx: number, gy: number) => ({
+    x: originX + (gx - gy) * halfW,
+    y: originY + (gx + gy) * halfH,
   });
+
+  const cTL = toIso(carpetLeftGx, carpetBackGy);
+  const cTR = toIso(carpetRightGx, carpetBackGy);
+  const cBR = toIso(carpetRightGx, carpetFrontGy);
+  const cBL = toIso(carpetLeftGx, carpetFrontGy);
+
+  // Drop shadow under the red carpet runner
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cTL.x, cTL.y + 2 * scale);
+  ctx.lineTo(cTR.x, cTR.y + 2 * scale);
+  ctx.lineTo(cBR.x, cBR.y + 2.5 * scale);
+  ctx.lineTo(cBL.x, cBL.y + 2.5 * scale);
   ctx.closePath();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
   ctx.fill();
-  ctx.strokeStyle = `rgba(34, 211, 238, ${(0.65 * ledPulse).toFixed(2)})`;
-  ctx.lineWidth = 1.8 * scale;
+
+  // Outer Gold Trim Border of the Main Red Carpet Runner
+  ctx.beginPath();
+  ctx.moveTo(cTL.x, cTL.y);
+  ctx.lineTo(cTR.x, cTR.y);
+  ctx.lineTo(cBR.x, cBR.y);
+  ctx.lineTo(cBL.x, cBL.y);
+  ctx.closePath();
+  ctx.fillStyle = '#b91c1c';
+  ctx.fill();
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 2.4 * scale;
   ctx.stroke();
+
+  // Inner Crimson Velvet Pile Inset
+  const insetTL = toIso(carpetLeftGx + 0.08, carpetBackGy + 0.07);
+  const insetTR = toIso(carpetRightGx - 0.08, carpetBackGy + 0.07);
+  const insetBR = toIso(carpetRightGx - 0.08, carpetFrontGy - 0.07);
+  const insetBL = toIso(carpetLeftGx + 0.08, carpetFrontGy - 0.07);
+  ctx.beginPath();
+  ctx.moveTo(insetTL.x, insetTL.y);
+  ctx.lineTo(insetTR.x, insetTR.y);
+  ctx.lineTo(insetBR.x, insetBR.y);
+  ctx.lineTo(insetBL.x, insetBL.y);
+  ctx.closePath();
+  ctx.fillStyle = '#991b1b';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.55)';
+  ctx.lineWidth = 1.0 * scale;
+  ctx.stroke();
+
+  // 5A-2. Doorway Threshold Red Carpet Turn-In Extension (bridging into DOOR_COORD at gx = 1.48..3.02, gy = 9.72..10.08)
+  const dTL = toIso(1.48, 9.74);
+  const dTR = toIso(3.02, 9.74);
+  const dBR = toIso(3.02, 10.08);
+  const dBL = toIso(1.48, 10.08);
+  ctx.beginPath();
+  ctx.moveTo(dTL.x, dTL.y);
+  ctx.lineTo(dTR.x, dTR.y);
+  ctx.lineTo(dBR.x, dBR.y);
+  ctx.lineTo(dBL.x, dBL.y);
+  ctx.closePath();
+  ctx.fillStyle = '#b91c1c';
+  ctx.fill();
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 2.0 * scale;
+  ctx.stroke();
+
+  // Glowing LED Welcome Threshold Strip at the club entrance doorway
+  ctx.beginPath();
+  ctx.moveTo(dTL.x, dTL.y);
+  ctx.lineTo(dTR.x, dTR.y);
+  ctx.strokeStyle = `rgba(34, 211, 238, ${(0.75 * ledPulse).toFixed(2)})`;
+  ctx.lineWidth = 2.2 * scale;
+  ctx.stroke();
+
+  // Gold VIP Queue Spot Markers woven into the Red Carpet where customers line up
+  for (let qSlot = 0; qSlot < 6; qSlot++) {
+    const spotGx = 2.22 - qSlot * 0.72;
+    if (spotGx < carpetLeftGx + 0.25) break;
+    const spotPt = toIso(spotGx, 10.44);
+    ctx.fillStyle = qSlot === 0 ? 'rgba(250, 204, 21, 0.42)' : 'rgba(250, 204, 21, 0.22)';
+    ctx.beginPath();
+    ctx.ellipse(
+      spotPt.x,
+      spotPt.y,
+      (qSlot === 0 ? 8.5 : 6.5) * scale,
+      (qSlot === 0 ? 4.2 : 3.2) * scale,
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(253, 224, 71, 0.65)';
+    ctx.lineWidth = 0.9 * scale;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 5A-3. Back-Row Crowd Control Barrier (Stanchions & Velvet Ropes along gy = 10.04 on the building side of the carpet, stopping at gx = 1.42 so the entrance doorway gx = 1.42..3.02 stays wide open!)
+  drawEntranceCrowdControlBarrierSegment(
+    ctx,
+    originX,
+    originY,
+    tileW,
+    tileH,
+    scale,
+    [
+      { gx: -1.55, gy: 10.04 },
+      { gx: -0.56, gy: 10.04 },
+      { gx: 0.43, gy: 10.04 },
+      { gx: 1.42, gy: 10.04 },
+    ],
+    ropeTier,
+    false
+  );
 
   // 5B. Dashed Yellow/White Road Lane Divider Lines for Front Moving Traffic Lanes (gy = 14.1)
   ctx.save();
@@ -8325,6 +8692,185 @@ function drawIllustratedParkingAndStreet(
 }
 
 /**
+ * Draws a connected row of isometric nightclub crowd control barrier stanchions,
+ * weighted metallic bases, horizontal crowd-control stabilizing rails, and draped plush velvet ropes.
+ */
+function drawEntranceCrowdControlBarrierSegment(
+  ctx: CanvasRenderingContext2D,
+  originX: number,
+  originY: number,
+  tileW: number,
+  tileH: number,
+  scale: number,
+  posts: Array<{ gx: number; gy: number }>,
+  ropeTier: number = 1,
+  showVipSignPlaque: boolean = false
+) {
+  if (posts.length === 0) return;
+  const halfW = tileW / 2;
+  const halfH = tileH / 2;
+  const postH = 19.5 * scale;
+  const isGoldPost = ropeTier >= 2;
+  const postColor = isGoldPost ? '#facc15' : '#e2e8f0';
+  const postHighlight = isGoldPost ? '#fef08a' : '#ffffff';
+  const baseColor = isGoldPost ? '#ca8a04' : '#64748b';
+  const ropeMainColor = ropeTier >= 3 ? '#e11d48' : '#dc2626';
+  const ropeHighlightColor = ropeTier >= 3 ? '#fda4af' : '#f87171';
+
+  const screenPosts = posts.map((p) => ({
+    x: originX + (p.gx - p.gy) * halfW,
+    y: originY + (p.gx + p.gy) * halfH,
+  }));
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // 1. Draw lower rigid crowd-control bar & draped velvet ropes between adjacent stanchion posts
+  for (let i = 0; i < screenPosts.length - 1; i++) {
+    const p1 = screenPosts[i];
+    const p2 = screenPosts[i + 1];
+    const midX = (p1.x + p2.x) * 0.5;
+    const midY = (p1.y + p2.y) * 0.5;
+
+    // Ground shadow line beneath the barrier rope
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
+    ctx.lineWidth = 2.6 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.quadraticCurveTo(midX, midY + 2.5 * scale, p2.x, p2.y);
+    ctx.stroke();
+
+    // Lower Metallic Crowd-Control Stabilizer Bar
+    ctx.strokeStyle = '#111116';
+    ctx.lineWidth = 3.2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y - postH * 0.42);
+    ctx.lineTo(p2.x, p2.y - postH * 0.42);
+    ctx.stroke();
+
+    ctx.strokeStyle = baseColor;
+    ctx.lineWidth = 1.6 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y - postH * 0.42);
+    ctx.lineTo(p2.x, p2.y - postH * 0.42);
+    ctx.stroke();
+
+    // Top Draped Plush Velvet Rope (with realistic catenary sag)
+    const ropeTopY1 = p1.y - postH * 0.84;
+    const ropeTopY2 = p2.y - postH * 0.84;
+    const sagCtrlY = (ropeTopY1 + ropeTopY2) * 0.5 + 5.2 * scale;
+
+    // Dark ink outline of velvet rope
+    ctx.strokeStyle = '#111116';
+    ctx.lineWidth = 4.6 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, ropeTopY1);
+    ctx.quadraticCurveTo(midX, sagCtrlY, p2.x, ropeTopY2);
+    ctx.stroke();
+
+    // Rich crimson velvet rope body
+    ctx.strokeStyle = ropeMainColor;
+    ctx.lineWidth = 2.8 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, ropeTopY1);
+    ctx.quadraticCurveTo(midX, sagCtrlY, p2.x, ropeTopY2);
+    ctx.stroke();
+
+    // Velvet sheen highlight + gold end clasps
+    ctx.strokeStyle = ropeHighlightColor;
+    ctx.lineWidth = 1.0 * scale;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, ropeTopY1 - 0.5 * scale);
+    ctx.quadraticCurveTo(midX, sagCtrlY - 0.5 * scale, p2.x, ropeTopY2 - 0.5 * scale);
+    ctx.stroke();
+  }
+
+  // 2. Draw Each Weighted Stanchion Post & Crown Finial Ball
+  for (let i = 0; i < screenPosts.length; i++) {
+    const pt = screenPosts[i];
+
+    // Heavy Circular Stanchion Base Disc
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y + 1.0 * scale, 5.5 * scale, 2.8 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = baseColor;
+    ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y, 4.8 * scale, 2.4 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#111116';
+    ctx.lineWidth = 1.3 * scale;
+    ctx.stroke();
+
+    // Vertical Metallic Stanchion Pole
+    ctx.strokeStyle = '#111116';
+    ctx.lineWidth = 4.2 * scale;
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y - 0.5 * scale);
+    ctx.lineTo(pt.x, pt.y - postH);
+    ctx.stroke();
+
+    ctx.strokeStyle = postColor;
+    ctx.lineWidth = 2.3 * scale;
+    ctx.beginPath();
+    ctx.moveTo(pt.x, pt.y - 0.5 * scale);
+    ctx.lineTo(pt.x, pt.y - postH);
+    ctx.stroke();
+
+    // Specular highlight down the stanchion shaft
+    ctx.strokeStyle = postHighlight;
+    ctx.lineWidth = 0.8 * scale;
+    ctx.beginPath();
+    ctx.moveTo(pt.x - 0.5 * scale, pt.y - 1.5 * scale);
+    ctx.lineTo(pt.x - 0.5 * scale, pt.y - postH + 1.5 * scale);
+    ctx.stroke();
+
+    // Gold/Chrome Spherical Finial Knob at Top of Stanchion
+    ctx.fillStyle = postColor;
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y - postH - 1.6 * scale, 2.8 * scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#111116';
+    ctx.lineWidth = 1.2 * scale;
+    ctx.stroke();
+
+    ctx.fillStyle = postHighlight;
+    ctx.beginPath();
+    ctx.arc(pt.x - 0.8 * scale, pt.y - postH - 2.3 * scale, 0.9 * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // 3. Optional "VIP ENTRY" Crowd Control Sign Plaque on the Entrance Gate Post
+  if (showVipSignPlaque && screenPosts.length > 0) {
+    const entryPost = screenPosts[0];
+    const plaqueW = 28 * scale;
+    const plaqueH = 10 * scale;
+    const px = entryPost.x - plaqueW * 0.5;
+    const py = entryPost.y - postH - 13.5 * scale;
+    fillStrokeRoundedRect(
+      ctx,
+      px,
+      py,
+      plaqueW,
+      plaqueH,
+      2.5 * scale,
+      '#1e1338',
+      '#fbbf24',
+      1.3 * scale
+    );
+    ctx.fillStyle = '#fef08a';
+    ctx.font = `800 ${Math.max(5, Math.round(5.6 * scale))}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('VIP LINE', entryPost.x, py + plaqueH * 0.5);
+  }
+
+  ctx.restore();
+}
+
+/**
  * Draws the foreground velvet rope queue barriers, front parked cars (including the Boxy Yellow Taxi Cab),
  * and realistic moving road traffic vehicles passing along the surrounding streets.
  */
@@ -8343,9 +8889,28 @@ function drawForegroundQueueCarsAndLamps(
 ) {
   const effectiveOriginY = originY - zOffset;
   const isUnderBuilding = zIndex < 0 || activeFloor >= 2;
-  // Red velvet rope stanchions at back-left wall and front entrance removed per user request
-  void effectiveOriginY;
-  void parkingState;
+  const ropeTier = Math.max(1, parkingState?.ropeTier || 1);
+
+  // 1. Front-Row Crowd Control Barrier & Right-End Turn framing the Red Carpet Entrance Queue
+  // (Rendered after queued guests at gy=10.42 so the front barrier at gy=10.86 sits naturally in front of the queue!)
+  drawEntranceCrowdControlBarrierSegment(
+    ctx,
+    originX,
+    effectiveOriginY,
+    tileW,
+    tileH,
+    scale,
+    [
+      { gx: -1.55, gy: 10.86 },
+      { gx: -0.42, gy: 10.86 },
+      { gx: 0.72, gy: 10.86 },
+      { gx: 1.86, gy: 10.86 },
+      { gx: 3.00, gy: 10.86 },
+      { gx: 3.00, gy: 10.04 },
+    ],
+    ropeTier,
+    true
+  );
 
   // 2. Dynamic Park-and-Go Vehicles (Parked in Stalls P1-P4/Taxi, Pulling In/Out, and Non-Overlapping Avenue Traffic)
   const underBuildingGyShift = isUnderBuilding ? -0.95 : 0;

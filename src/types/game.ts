@@ -112,6 +112,102 @@ export type GuestSeatPosture =
   | 'STANDING_TABLE'
   | 'STANDING_BAR';
 
+export type OutfitRarityTier = 'COMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
+
+export interface OutfitRarityProfile {
+  tier: OutfitRarityTier;
+  label: string;
+  outfitName: string;
+  badgeEmoji: string;
+  colorHex: string;
+  hypeReward: number;
+  xpReward: number;
+  cashReward: number;
+}
+
+export function getGuestOutfitRarityProfile(guest: {
+  id: string;
+  isCelebrity?: boolean;
+  isWhale?: boolean;
+  shirtColor: string;
+  outfitRarity?: OutfitRarityTier;
+}): OutfitRarityProfile {
+  let tier: OutfitRarityTier = guest.outfitRarity || 'COMMON';
+  if (!guest.outfitRarity) {
+    if (guest.isCelebrity || guest.shirtColor === '#facc15') {
+      tier = 'LEGENDARY';
+    } else if (
+      guest.isWhale ||
+      guest.shirtColor === '#ec4899' ||
+      guest.shirtColor === '#a855f7' ||
+      guest.shirtColor === '#06b6d4'
+    ) {
+      tier = 'EPIC';
+    } else if (
+      guest.shirtColor === '#38bdf8' ||
+      guest.shirtColor === '#10b981' ||
+      guest.shirtColor === '#f97316'
+    ) {
+      tier = 'RARE';
+    } else {
+      // Deterministic hash fallback so ~30% of casual colors upgrade to RARE/EPIC
+      let hash = 0;
+      for (let i = 0; i < guest.id.length; i++) {
+        hash = (hash * 31 + guest.id.charCodeAt(i)) | 0;
+      }
+      const roll = Math.abs(hash) % 100;
+      tier = roll < 12 ? 'EPIC' : roll < 45 ? 'RARE' : 'COMMON';
+    }
+  }
+
+  switch (tier) {
+    case 'LEGENDARY':
+      return {
+        tier: 'LEGENDARY',
+        label: 'LEGENDARY COUTURE',
+        outfitName: '24K Gold Sequined VIP Gala Suit',
+        badgeEmoji: '👑',
+        colorHex: '#facc15',
+        hypeReward: 45,
+        xpReward: 65,
+        cashReward: 180,
+      };
+    case 'EPIC':
+      return {
+        tier: 'EPIC',
+        label: 'EPIC DESIGNER',
+        outfitName: 'Cyber-Neon Holographic Runway Jacket',
+        badgeEmoji: '💎',
+        colorHex: '#e879f9',
+        hypeReward: 28,
+        xpReward: 42,
+        cashReward: 115,
+      };
+    case 'RARE':
+      return {
+        tier: 'RARE',
+        label: 'RARE STREETWEAR',
+        outfitName: 'Electric Velvet Club Bomber',
+        badgeEmoji: '✨',
+        colorHex: '#38bdf8',
+        hypeReward: 18,
+        xpReward: 26,
+        cashReward: 75,
+      };
+    default:
+      return {
+        tier: 'COMMON',
+        label: 'CLUB CASUAL',
+        outfitName: 'Midnight Urban Street Fit',
+        badgeEmoji: '📸',
+        colorHex: '#6ee7b7',
+        hypeReward: 10,
+        xpReward: 15,
+        cashReward: 45,
+      };
+  }
+}
+
 export interface GuestAgent {
   id: string;
   name: string;
@@ -132,6 +228,9 @@ export interface GuestAgent {
   pantsColor: string;
   cashSpent: number;
   isWhale?: boolean;
+  outfitRarity?: OutfitRarityTier;
+  redCarpetPhotoSnapped?: boolean;
+  paparazziFlashTimer?: number;
   danceMove?: DancerMoveVariant;
   prevDanceMove?: DancerMoveVariant;
   danceTransitionProgress?: number; // 0..1 smooth kinematic crossfade between moves

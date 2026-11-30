@@ -1,0 +1,10 @@
+{
+  "name": "Neon Nights: Nightclub Tycoon",
+  "short_name": "Neon Nights",
+  "description": "Isometric 2.5D social nightclub-management simulation game with 60FPS cool-running browser engine.",
+  "start_url": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#090518",
+  "theme_color": "#090518"
+}
