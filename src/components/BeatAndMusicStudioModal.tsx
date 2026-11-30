@@ -349,15 +349,15 @@ export const BeatAndMusicStudioModal: React.FC<BeatAndMusicStudioModalProps> = (
       id: `yt_custom_${vid}`,
       service: 'YOUTUBE',
       externalId: vid,
-      title: `YouTube Club Stream (${vid})`,
-      artist: 'YouTube DJ Turntable',
+      title: 'YT Club Mix',
+      artist: 'YouTube DJ',
       genre: ytCustomGenre,
       bpm: 124,
       thumbnailUrl: `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
     };
     streamingMusicManager.spinExternalTrack(customTrack);
     setYtUrlInput('');
-    setSavedNotice(`Spinning YouTube Video (${vid}) in the Club!`);
+    setSavedNotice('Spinning YouTube Mix in the Club!');
     setTimeout(() => setSavedNotice(null), 3500);
   };
 

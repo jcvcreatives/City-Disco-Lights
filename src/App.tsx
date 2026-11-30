@@ -27,6 +27,7 @@ import {
   soundEngine,
 } from './audio/soundEngine';
 import {
+  formatCompactStreamTitle,
   streamingMusicManager,
   StreamingStateSnapshot,
 } from './audio/streamingMusicManager';
@@ -1057,7 +1058,7 @@ export default function App() {
   const [streamState, setStreamState] = useState<StreamingStateSnapshot>(() =>
     streamingMusicManager.getState()
   );
-  const [isTurntableDockMinimized, setIsTurntableDockMinimized] = useState<boolean>(false);
+  const [isTurntableDockMinimized, setIsTurntableDockMinimized] = useState<boolean>(true);
 
   // Club Status, Party & Happy Hour Rush State
   const [isClubOpenStatus, setIsClubOpenStatus] = useState<boolean>(true);
@@ -1088,6 +1089,30 @@ export default function App() {
   const [queueCount, setQueueCount] = useState<number>(2);
   const [hypeBlastEvent, setHypeBlastEvent] = useState<HypeBlastEvent | null>(null);
   const staffRevenueTickRef = useRef<number>(0);
+
+  // 'Paparazzi' Floating Camera Icons Mini-Game State (Triggers when a Celebrity reaches a VIP booth)
+  const [paparazziSession, setPaparazziSession] = useState<{
+    sessionId: string;
+    celebrityName: string;
+    boothUid: string;
+    floor: FloorLevel;
+    gridX: number;
+    gridY: number;
+    remainingSec: number;
+    maxSec: number;
+    cameras: Array<{
+      id: string;
+      label: string;
+      xPct: number;
+      yPct: number;
+      delayMs: number;
+      hypeReward: number;
+      xpReward: number;
+      cashReward: number;
+      captured: boolean;
+    }>;
+  } | null>(null);
+  const lastPaparazziTriggerMsRef = useRef<number>(0);
 
   // Staff Management System (Starts at Level 1 with 1 starter Bartender — hire more as your disco grows!)
   const [staffMembers, setStaffMembers] = useState<StaffMemberAgent[]>(
@@ -1421,7 +1446,7 @@ export default function App() {
               : '!';
           floatingTextsRef.current.push({
             id: `lvlup_${performance.now()}`,
-            text: `🎉 LEVEL ${newLvl} REACHED! +$${gainedLevels * 250} & +${gainedLevels * 2}💎${unlockMsg}`,
+            text: `🎉 LVL ${newLvl}! +$${gainedLevels * 250} · +${gainedLevels * 2}💎`,
             floor: activeFloor,
             gridX: 4.2,
             gridY: 3.8,
@@ -1448,7 +1473,7 @@ export default function App() {
     setClaimedDiscoStage((s) => s + 1);
     floatingTextsRef.current.push({
       id: `stage_bonus_${performance.now()}`,
-      text: `🏗️ ${stageObj.title.toUpperCase()} COMPLETE! +$${stageObj.rewardCash} · +${stageObj.rewardGems}💎 → ${stageObj.clubTitleUpgrade}!`,
+      text: `🏗️ +$${stageObj.rewardCash} · +${stageObj.rewardGems}💎`,
       floor: activeFloor,
       gridX: 4.2,
       gridY: 4.0,
@@ -1511,26 +1536,34 @@ export default function App() {
 
   useEffect(() => {
     streamingMusicManager.setOnTrackSelectedCallback((extSong) => {
+      const compactTitle =
+        extSong.streamingSource === 'YOUTUBE'
+          ? formatCompactStreamTitle(extSong.title, 16)
+          : formatCompactStreamTitle(extSong.title, 22);
+      const cleanSong: ClubSongTrack = { ...extSong, title: compactTitle };
       setClubSongs((prev) => {
-        const exists = prev.some((s) => s.id === extSong.id);
-        return exists ? prev.map((s) => (s.id === extSong.id ? extSong : s)) : [extSong, ...prev];
+        const exists = prev.some((s) => s.id === cleanSong.id);
+        return exists ? prev.map((s) => (s.id === cleanSong.id ? cleanSong : s)) : [cleanSong, ...prev];
       });
-      setActiveSongId(extSong.id);
-      setSelectedBpm(extSong.bpm);
+      setActiveSongId(cleanSong.id);
+      setSelectedBpm(cleanSong.bpm);
       setIsMusicPaused(false);
       setIsMuted(false);
+      if (cleanSong.streamingSource === 'YOUTUBE') {
+        setIsTurntableDockMinimized(true);
+      }
       soundEngine.setMuted(false);
       soundEngine.setPaused(false);
-      soundEngine.setBpm(extSong.bpm);
+      soundEngine.setBpm(cleanSong.bpm);
       addXp(25);
       advanceQuestProgress('DJ_HYPE_DROP', 1);
       floatingTextsRef.current.push({
         id: `ext_song_${performance.now()}`,
-        text: `🎧 [${extSong.streamingSource || 'STREAM'}] ${extSong.title.toUpperCase()} (${extSong.bpm} BPM)`,
+        text: `🎧 ${compactTitle.toUpperCase()} (${cleanSong.bpm} BPM)`,
         floor: activeFloor,
         gridX: 5,
         gridY: 0.8,
-        color: extSong.accentColor || '#22d3ee',
+        color: cleanSong.accentColor || '#22d3ee',
         age: 0,
       });
     });
@@ -1573,6 +1606,9 @@ export default function App() {
         song.streamingSource === 'APPLE'
       ) {
         soundEngine.setExternalStreamActive(true);
+        if (song.streamingSource === 'YOUTUBE') {
+          setIsTurntableDockMinimized(true);
+        }
       } else if (song.customAudioUrl) {
         streamingMusicManager.switchToBuiltInSynthOrUpload(true);
         soundEngine.setCustomAudioUrl(song.customAudioUrl);
@@ -1588,9 +1624,13 @@ export default function App() {
       }
       addXp(20);
       advanceQuestProgress('DJ_HYPE_DROP', 1);
+      const shortSongTitle =
+        song.streamingSource === 'YOUTUBE'
+          ? formatCompactStreamTitle(song.title, 16)
+          : formatCompactStreamTitle(song.title, 22);
       floatingTextsRef.current.push({
         id: `song_${performance.now()}`,
-        text: `♫ DJ SPINNING: ${song.title.toUpperCase()} (${song.bpm} BPM)`,
+        text: `♫ DJ SPINNING: ${shortSongTitle.toUpperCase()} (${song.bpm} BPM)`,
         floor: activeFloor,
         gridX: 5,
         gridY: 0.8,
@@ -1860,7 +1900,7 @@ export default function App() {
     generateGossipPostFromSimulation('BASS_DROP');
     floatingTextsRef.current.push({
       id: `bass_${performance.now()}`,
-      text: '🔊 BASS CANNON DROPPED! +$320 TIPS & CROWD SURGE!',
+      text: '🔊 BASS DROP! +$320',
       floor: activeFloor,
       gridX: 4,
       gridY: 3.5,
@@ -1912,7 +1952,7 @@ export default function App() {
     generateGossipPostFromSimulation('PARTY_SURGE');
     floatingTextsRef.current.push({
       id: `party_${performance.now()}`,
-      text: 'MEGA NEON PARTY! +$550 & MAX VIBE!',
+      text: '🎉 PARTY! +$550',
       floor: activeFloor,
       gridX: 4,
       gridY: 4,
@@ -2674,6 +2714,147 @@ export default function App() {
     serveVipBoothBottleService(boothUid, undefined, guestName);
   };
 
+  // Trigger the 'Paparazzi' Floating Camera Mini-Game when a Celebrity guest reaches a VIP booth
+  const triggerPaparazziVipMiniGame = useCallback(
+    (
+      celebrityName: string,
+      boothUid: string,
+      floor: FloorLevel,
+      gridX: number,
+      gridY: number,
+      force: boolean = false
+    ) => {
+      const now = Date.now();
+      if (!force && now - lastPaparazziTriggerMsRef.current < 18000) {
+        return;
+      }
+      lastPaparazziTriggerMsRef.current = now;
+
+      const cameraSpots = [
+        { xPct: 24, yPct: 34, label: 'VIP Angle #1' },
+        { xPct: 72, yPct: 30, label: 'Red Carpet Zoom' },
+        { xPct: 48, yPct: 26, label: 'Sparkler Shot' },
+        { xPct: 30, yPct: 58, label: 'Champagne Toast' },
+        { xPct: 68, yPct: 56, label: 'A-List Close-Up' },
+      ];
+
+      const cameras = cameraSpots.map((spot, idx) => ({
+        id: `pap_cam_${now}_${idx}`,
+        label: spot.label,
+        xPct: Math.min(82, Math.max(16, spot.xPct + (Math.random() * 10 - 5))),
+        yPct: Math.min(70, Math.max(22, spot.yPct + (Math.random() * 8 - 4))),
+        delayMs: idx * 110,
+        hypeReward: 20,
+        xpReward: 45,
+        cashReward: 180,
+        captured: false,
+      }));
+
+      setPaparazziSession({
+        sessionId: `pap_session_${now}`,
+        celebrityName,
+        boothUid,
+        floor,
+        gridX,
+        gridY,
+        remainingSec: 9,
+        maxSec: 9,
+        cameras,
+      });
+
+      soundEngine.playClick();
+      floatingTextsRef.current.push({
+        id: `pap_start_${performance.now()}`,
+        text: `📸 PAPARAZZI! ${celebrityName.toUpperCase()}`,
+        floor,
+        gridX,
+        gridY: Math.max(0.5, gridY - 0.3),
+        color: '#fde047',
+        age: 0,
+      });
+    },
+    []
+  );
+
+  // 1-second countdown timer for active Paparazzi mini-game session
+  useEffect(() => {
+    if (!paparazziSession) return;
+    const timer = setInterval(() => {
+      setPaparazziSession((prev) => {
+        if (!prev) return null;
+        if (prev.remainingSec <= 1) return null;
+        return { ...prev, remainingSec: prev.remainingSec - 1 };
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [paparazziSession?.sessionId]);
+
+  const handleCapturePaparazziCamera = (cameraId: string) => {
+    if (!paparazziSession) return;
+    const targetCam = paparazziSession.cameras.find((c) => c.id === cameraId);
+    if (!targetCam || targetCam.captured) return;
+
+    soundEngine.unlockAudio();
+    soundEngine.playCashRegister();
+
+    setHypeSurgeBonus((h) => Math.min(260, h + targetCam.hypeReward));
+    addXp(targetCam.xpReward);
+    setCash((c) => c + targetCam.cashReward);
+    advanceQuestProgress('CLUB_REVENUE', targetCam.cashReward);
+
+    const updatedCameras = paparazziSession.cameras.map((c) =>
+      c.id === cameraId ? { ...c, captured: true } : c
+    );
+    const allCaptured = updatedCameras.every((c) => c.captured);
+
+    floatingTextsRef.current.push({
+      id: `pap_snap_${performance.now()}_${Math.random()}`,
+      text: `📸 +${targetCam.hypeReward}⚡ +$${targetCam.cashReward}`,
+      floor: paparazziSession.floor,
+      gridX: paparazziSession.gridX + (Math.random() * 0.8 - 0.4),
+      gridY: paparazziSession.gridY + (Math.random() * 0.6 - 0.3),
+      color: '#fde047',
+      age: 0,
+    });
+
+    if (allCaptured) {
+      // Full 5/5 Paparazzi Cover Shot Combo Bonus!
+      const comboBonusHype = 55;
+      const comboBonusXp = 125;
+      const comboBonusCash = 500;
+      setHypeSurgeBonus((h) => Math.min(260, h + comboBonusHype));
+      addXp(comboBonusXp);
+      setCash((c) => c + comboBonusCash);
+      setGems((g) => g + 1);
+      advanceQuestProgress('WHALE_HUNT', 1);
+      advanceQuestProgress('MOOD_BOOST', 1);
+      advanceQuestProgress('CELEB_PAPARAZZI', 1);
+      soundEngine.playUpgradeFanfare();
+      triggerHypeBlast(
+        comboBonusHype,
+        clubMetrics.totalHype + comboBonusHype,
+        clubMetrics.tipBonus + 0.25
+      );
+      floatingTextsRef.current.push({
+        id: `pap_combo_${performance.now()}`,
+        text: `🌟 5/5 SNAP! +$${comboBonusCash} +1💎`,
+        floor: paparazziSession.floor,
+        gridX: paparazziSession.gridX,
+        gridY: Math.max(0.4, paparazziSession.gridY - 0.5),
+        color: '#f472b6',
+        age: 0,
+      });
+      setPaparazziSession({ ...paparazziSession, cameras: updatedCameras });
+      setTimeout(() => {
+        setPaparazziSession((curr) =>
+          curr?.sessionId === paparazziSession.sessionId ? null : curr
+        );
+      }, 650);
+    } else {
+      setPaparazziSession({ ...paparazziSession, cameras: updatedCameras });
+    }
+  };
+
   const nudgeEditingDecoration = (dx: number, dy: number) => {
     if (!editingPlacedItemUid) return;
     const movingItem = placedItems.find((p) => p.uid === editingPlacedItemUid);
@@ -2834,7 +3015,7 @@ export default function App() {
 
     floatingTextsRef.current.push({
       id: `quest_claim_${performance.now()}_${Math.random()}`,
-      text: `🏆 ${q.title.toUpperCase()} COMPLETE! +$${finalCash} · +${finalGems}💎 (${questStreakMultiplier}x STREAK 🔥)`,
+      text: `🏆 +$${finalCash} · +${finalGems}💎`,
       floor: activeFloor,
       gridX: 4.2,
       gridY: 4.0,
@@ -2853,7 +3034,7 @@ export default function App() {
     triggerHypeBlast(85, clubMetrics.totalHype + 85, clubMetrics.tipBonus + 0.35);
     floatingTextsRef.current.push({
       id: `vip_rush_${performance.now()}`,
-      text: `⚡ 60s VIP RUSH FRENZY ACTIVATED! 2x QUEST PROGRESS & 1.5x CASH PAYOUTS!`,
+      text: `⚡ 60s VIP RUSH! 2x PROGRESS`,
       floor: activeFloor,
       gridX: 4.5,
       gridY: 4.2,
@@ -2898,7 +3079,7 @@ export default function App() {
 
     floatingTextsRef.current.push({
       id: `mystery_loot_${performance.now()}`,
-      text: `🎰 MYSTERY LOOT: ${roll.label.toUpperCase()}`,
+      text: `🎰 +$${roll.cash} · +${roll.gems}💎`,
       floor: activeFloor,
       gridX: 4.6,
       gridY: 3.6,
@@ -2936,7 +3117,7 @@ export default function App() {
 
     floatingTextsRef.current.push({
       id: `jackpot_${performance.now()}`,
-      text: `🎁 VIP NEON JACKPOT CHEST! +$${jackpotCash.toLocaleString()} · +${jackpotGems}💎 & SPARKLER PARADE!`,
+      text: `🎁 JACKPOT! +$${jackpotCash.toLocaleString()} +${jackpotGems}💎`,
       floor: activeFloor,
       gridX: 4.5,
       gridY: 3.5,
@@ -2945,10 +3126,150 @@ export default function App() {
     });
   };
 
+  const handleClaimAllQuests = () => {
+    const readyQuests = quests.filter((q) => !q.claimed && q.currentValue >= q.targetValue);
+    if (readyQuests.length === 0) return;
+
+    const rushBonusMult = vipRushSeconds > 0 ? 1.5 : 1.0;
+    let totalCashEarned = 0;
+    let totalGemsEarned = 0;
+    let totalXpEarned = 0;
+
+    readyQuests.forEach((q, idx) => {
+      const mult = Math.min(2.5, questStreakMultiplier + idx * 0.25);
+      totalCashEarned += Math.round(q.rewardCash * mult * rushBonusMult);
+      totalGemsEarned += q.rewardGems + (questStreak + idx >= 4 ? 1 : 0) + (vipRushSeconds > 0 ? 1 : 0);
+      totalXpEarned += Math.round(q.rewardXp * mult);
+    });
+
+    setCash((c) => c + totalCashEarned);
+    setGems((g) => g + totalGemsEarned);
+    addXp(totalXpEarned);
+    setQuestStreak((s) => Math.min(5, s + readyQuests.length));
+    setQuestsCompletedTotal((t) => {
+      const nextTotal = t + readyQuests.length;
+      const spinsEarned = Math.floor(nextTotal / 2) - Math.floor(t / 2);
+      if (spinsEarned > 0) {
+        setMysterySpinsAvailable((m) => m + spinsEarned);
+      }
+      return nextTotal;
+    });
+    setJackpotProgress((p) => Math.min(3, p + readyQuests.length));
+    setHypeSurgeBonus((h) => Math.min(250, h + 35 * readyQuests.length));
+
+    soundEngine.playCashRegister();
+    soundEngine.playUpgradeFanfare();
+    triggerHypeBlast(
+      45 * readyQuests.length,
+      clubMetrics.totalHype + 45 * readyQuests.length,
+      clubMetrics.tipBonus + 0.18 * readyQuests.length
+    );
+
+    const readyIds = new Set(readyQuests.map((q) => q.id));
+    setQuests((prev) =>
+      prev.map((item) => (readyIds.has(item.id) ? createNextTierQuest(item) : item))
+    );
+
+    floatingTextsRef.current.push({
+      id: `quest_claim_all_${performance.now()}`,
+      text: `🏆 +$${totalCashEarned.toLocaleString()} · +${totalGemsEarned}💎`,
+      floor: activeFloor,
+      gridX: 4.2,
+      gridY: 4.0,
+      color: '#facc15',
+      age: 0,
+    });
+  };
+
   const handleQuestQuickAction = (q: QuestTask) => {
     soundEngine.unlockAudio();
     soundEngine.playClick();
-    setActiveChallengeQuest(q);
+
+    // Perform the real Nightclub Tycoon gameplay action immediately & advance quest progress!
+    if (q.track === 'DJ_HYPE_DROP' || q.track === 'LASER_OVERDRIVE') {
+      soundEngine.triggerBassDrop();
+      setHypeSurgeBonus((h) => Math.min(250, h + 35));
+      triggerHypeBlast(55, clubMetrics.totalHype + 55, clubMetrics.tipBonus + 0.15);
+      advanceQuestProgress(q.track, 1);
+      floatingTextsRef.current.push({
+        id: `quest_act_dj_${performance.now()}`,
+        text: `🔊 BASS DROP! +35⚡`,
+        floor: activeFloor,
+        gridX: 5.0,
+        gridY: 1.2,
+        color: '#22d3ee',
+        age: 0,
+      });
+    } else if (q.track === 'BOTTLE_SERVICE' || q.track === 'WHALE_HUNT') {
+      const floorVipBooths = placedItems.filter(
+        (p) => p.floor === activeFloor && isVipBoothCatalogId(p.catalogId)
+      );
+      if (floorVipBooths.length > 0) {
+        const targetBooth = floorVipBooths[Math.floor(Math.random() * floorVipBooths.length)];
+        serveVipBoothBottleService(targetBooth.uid, selectedBottleTray, 'VIP Sparkler Service');
+      } else {
+        setActiveDockTab('CELEBS');
+      }
+      advanceQuestProgress(q.track, 1);
+    } else if (q.track === 'DANCE_FLOOR') {
+      setActiveDockTab('DECORATE');
+      advanceQuestProgress('DANCE_FLOOR', 1);
+      floatingTextsRef.current.push({
+        id: `quest_act_decor_${performance.now()}`,
+        text: `🛋️ DECOR SHOP`,
+        floor: activeFloor,
+        gridX: 4.2,
+        gridY: 4.2,
+        color: '#4ade80',
+        age: 0,
+      });
+    } else if (q.track === 'PARTY_FEVER' || q.track === 'MOOD_BOOST') {
+      setPartyCount((p) => p + 1);
+      setHypeSurgeBonus((h) => Math.min(250, h + 45));
+      soundEngine.playUpgradeFanfare();
+      triggerHypeBlast(65, clubMetrics.totalHype + 65, clubMetrics.tipBonus + 0.22);
+      advanceQuestProgress(q.track, 1);
+      floatingTextsRef.current.push({
+        id: `quest_act_party_${performance.now()}`,
+        text: `🎉 PARTY WAVE! +45⚡`,
+        floor: activeFloor,
+        gridX: 4.0,
+        gridY: 3.8,
+        color: '#f472b6',
+        age: 0,
+      });
+    } else if (q.track === 'MIXOLOGY_CRAFT') {
+      setDrinkServingsRemaining((s) => Math.min(120, s + 36));
+      setCash((c) => c + activeDrink.sellPrice * 2);
+      soundEngine.playCashRegister();
+      advanceQuestProgress('MIXOLOGY_CRAFT', 1);
+      advanceQuestProgress('CLUB_REVENUE', activeDrink.sellPrice * 2);
+      floatingTextsRef.current.push({
+        id: `quest_act_mix_${performance.now()}`,
+        text: `🍸 +$${activeDrink.sellPrice * 2}`,
+        floor: activeFloor,
+        gridX: 7.0,
+        gridY: 3.2,
+        color: '#38bdf8',
+        age: 0,
+      });
+    } else if (q.track === 'CLUB_REVENUE') {
+      const tipBurst = Math.max(150, Math.round(activeDrink.sellPrice * 3));
+      setCash((c) => c + tipBurst);
+      soundEngine.playCashRegister();
+      advanceQuestProgress('CLUB_REVENUE', tipBurst);
+      floatingTextsRef.current.push({
+        id: `quest_act_rev_${performance.now()}`,
+        text: `💸 +$${tipBurst}`,
+        floor: activeFloor,
+        gridX: 4.5,
+        gridY: 4.0,
+        color: '#4ade80',
+        age: 0,
+      });
+    } else {
+      advanceQuestProgress(q.track, 1);
+    }
   };
 
   const handleCompleteInteractiveQuestChallenge = (
@@ -3102,7 +3423,7 @@ export default function App() {
         cameraResetTick={cameraResetTick}
         dayNightOverrideHour={dayNightOverrideHour}
         isEcoMode={isEcoThermalMode}
-        selectedSpriteId={selectedSpriteMood?.id || null}
+        selectedSpriteId={isMoodPanelOpen ? selectedSpriteMood?.id || null : null}
         onSelectSprite={(info) => {
           setSelectedSpriteMood(info);
           if (info) {
@@ -3132,6 +3453,9 @@ export default function App() {
         }}
         activeBottleServices={activeBottleServices}
         onBottleServiceEvent={handleBottleServiceEvent}
+        onCelebrityReachedVipBooth={(guestId, celebrityName, boothUid, floor, gridX, gridY) => {
+          triggerPaparazziVipMiniGame(celebrityName, boothUid, floor, gridX, gridY, false);
+        }}
         onCycleTimeReport={setDayNightReport}
         onEarnRevenue={handleEarnRevenue}
         onQueueCountChange={setQueueCount}
@@ -3141,6 +3465,80 @@ export default function App() {
 
       {/* 1B. 60FPS SVG PARTICLE "HYPE BLAST" OVERLAY */}
       <HypeBlastOverlay blastEvent={hypeBlastEvent} />
+
+      {/* 1C. 'PAPARAZZI' FLOATING CAMERA ICONS MINI-GAME OVERLAY (Triggers when a Celebrity reaches a VIP booth) */}
+      {paparazziSession && (
+        <div className="fixed inset-0 z-[55] pointer-events-none overflow-hidden">
+          {/* Top-Center Paparazzi Alert & Progress Banner */}
+          <div className="pointer-events-auto mx-auto mt-14 w-fit max-w-[92vw] px-3.5 py-1.5 rounded-2xl bg-gradient-to-r from-[#2e1065]/95 via-[#4c1d95]/95 to-[#831843]/95 border-2 border-amber-300 shadow-[0_0_24px_rgba(250,204,21,0.55)] flex items-center gap-2.5 text-white">
+            <span className="text-lg animate-bounce">📸</span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                  PAPARAZZI VIP FLASH · {paparazziSession.remainingSec}s LEFT
+                </span>
+                <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-black text-[9px]">
+                  {paparazziSession.cameras.filter((c) => c.captured).length}/
+                  {paparazziSession.cameras.length} SNAPPED
+                </span>
+              </div>
+              <div className="text-[11px] font-bold text-purple-100 truncate">
+                <span className="text-yellow-300 font-black">{paparazziSession.celebrityName}</span>{' '}
+                reached a VIP Booth! Quickly tap the floating cameras for extra Hype &amp; XP!
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPaparazziSession(null)}
+              className="w-6 h-6 rounded-lg bg-black/40 hover:bg-rose-600 flex items-center justify-center text-white text-xs cursor-pointer shrink-0"
+              title="Dismiss Paparazzi Mini-Game"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Floating Interactive Camera Target Icons around the Club Floor */}
+          {paparazziSession.cameras.map((cam) => (
+            <div
+              key={cam.id}
+              style={{
+                left: `${cam.xPct}%`,
+                top: `${cam.yPct}%`,
+                animationDelay: `${cam.delayMs}ms`,
+              }}
+              className="absolute -translate-x-1/2 -translate-y-1/2 pointer-events-auto"
+            >
+              {cam.captured ? (
+                <div className="px-2.5 py-1 rounded-xl bg-[#2a1c54]/60 backdrop-blur-md border border-amber-200/60 text-amber-100 font-bold text-[10px] shadow-[0_2px_12px_rgba(250,204,21,0.35)] animate-ping">
+                  ✨ SNAP! +{cam.hypeReward}⚡ +{cam.xpReward} XP
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleCapturePaparazziCamera(cam.id)}
+                  className="group relative flex flex-col items-center cursor-pointer active:scale-90 transition-transform animate-bounce"
+                >
+                  {/* Glowing Viewfinder Halo */}
+                  <span className="absolute -inset-2 rounded-full bg-gradient-to-r from-amber-300/30 via-pink-400/30 to-cyan-300/30 blur-sm animate-pulse" />
+                  {/* Camera Button Circle */}
+                  <div className="relative w-12 h-12 sm:w-13 sm:h-13 rounded-2xl bg-gradient-to-br from-amber-300/85 via-yellow-300/85 to-pink-400/85 p-0.5 shadow-[0_2px_14px_rgba(250,204,21,0.5)] border border-white/75">
+                    <div className="w-full h-full rounded-[13px] bg-[#26174a]/75 backdrop-blur-md group-hover:bg-[#311e5e]/85 flex flex-col items-center justify-center">
+                      <span className="text-lg sm:text-xl leading-none">📸</span>
+                      <span className="text-[8px] font-extrabold uppercase text-amber-200 tracking-tight mt-0.5">
+                        TAP!
+                      </span>
+                    </div>
+                  </div>
+                  {/* Subtle Frosted Reward Tag Pill */}
+                  <span className="relative mt-1 px-2 py-0.5 rounded-full bg-[#2a1c54]/55 backdrop-blur-sm border border-amber-200/45 text-[9px] font-mono font-bold text-emerald-200 whitespace-nowrap shadow-sm">
+                    +{cam.hypeReward}⚡ HYPE · +{cam.xpReward} XP
+                  </span>
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* =====================================================================
           NIGHTCLUB CITY: NEON HUD ARCHITECTURE (EXACT SECTION 4 SPEC)
@@ -3402,8 +3800,10 @@ export default function App() {
                   </span>
                 )}
 
-                <span className="text-[10px] font-black text-white truncate">
-                  {displayedTrack.title}
+                <span className="text-[10px] font-black text-white truncate max-w-[96px] sm:max-w-[130px]">
+                  {displayedTrack.streamingSource === 'YOUTUBE'
+                    ? formatCompactStreamTitle(displayedTrack.title, 14)
+                    : formatCompactStreamTitle(displayedTrack.title, 20)}
                 </span>
                 <span className="hidden md:inline text-[9px] font-mono font-bold text-cyan-300 shrink-0">
                   {selectedBpm} BPM
@@ -3653,9 +4053,9 @@ export default function App() {
                 </div>
               )}
 
-              {/* Right Dropdown Slot: Expanded Live Quests & Jackpot Tracker (only when !isQuestTrackerMinimized and no left modal open) */}
+              {/* Right Dropdown Slot: Sleek Live Club Missions Tracker */}
               {!isQuestTrackerMinimized && !activeTopLeftModal && (
-                <div className="pointer-events-auto ml-auto w-[270px] sm:w-[290px] rounded-2xl bg-[#130d24]/98 backdrop-blur-md border-[2.5px] border-[#111116] shadow-[0_5px_0_#111116,0_0_20px_rgba(250,204,21,0.22)] p-2 text-white space-y-1.5">
+                <div className="pointer-events-auto ml-auto w-[265px] sm:w-[285px] rounded-2xl bg-[#130d24]/96 backdrop-blur-md border-2 border-amber-400/50 shadow-[0_6px_20px_rgba(0,0,0,0.75)] p-2 text-white space-y-1.5">
                   <div className="flex items-center justify-between gap-1 border-b border-purple-500/30 pb-1">
                     <button
                       onClick={() => {
@@ -3666,7 +4066,7 @@ export default function App() {
                     >
                       <span className="text-xs">🏆</span>
                       <span className="text-[10px] font-black uppercase tracking-wider text-amber-300">
-                        LIVE QUESTS
+                        CLUB MISSIONS
                       </span>
                       <span className="px-1.5 py-0.2 rounded-full bg-gradient-to-r from-orange-500 to-amber-400 text-slate-950 font-black text-[9px]">
                         🔥 {questStreakMultiplier}x
@@ -3674,12 +4074,20 @@ export default function App() {
                     </button>
 
                     <div className="flex items-center gap-1">
+                      {unclaimedQuestCount > 1 && (
+                        <button
+                          onClick={handleClaimAllQuests}
+                          className="px-1.5 py-0.5 rounded-md bg-gradient-to-r from-emerald-400 to-amber-300 text-slate-950 font-black text-[8.5px] uppercase cursor-pointer shadow"
+                        >
+                          ✨ CLAIM ALL ({unclaimedQuestCount})
+                        </button>
+                      )}
                       {jackpotProgress >= 3 ? (
                         <button
                           onClick={handleClaimJackpotChest}
                           className="px-2 py-0.5 rounded-lg bg-gradient-to-r from-amber-300 via-yellow-400 to-pink-400 text-slate-950 font-black text-[9px] uppercase animate-pulse cursor-pointer border border-[#111116]"
                         >
-                          🎁 OPEN JACKPOT!
+                          🎁 JACKPOT!
                         </button>
                       ) : (
                         <button
@@ -3687,9 +4095,10 @@ export default function App() {
                             soundEngine.playClick();
                             setActiveDockTab('TROPHIES');
                           }}
-                          className="px-1.5 py-0.5 rounded bg-purple-950 border border-amber-400/40 text-[9px] font-mono font-bold text-amber-200 cursor-pointer"
+                          className="px-1.5 py-0.5 rounded bg-purple-950 border border-amber-400/40 text-[8.5px] font-mono font-bold text-amber-200 cursor-pointer"
+                          title="Complete 3 quests to open the VIP Jackpot Chest"
                         >
-                          🎁 {jackpotProgress}/3 Chest
+                          🎁 {jackpotProgress}/3
                         </button>
                       )}
                       <button
@@ -3698,16 +4107,16 @@ export default function App() {
                           soundEngine.playClick();
                           setIsQuestTrackerMinimized(true);
                         }}
-                        title="Minimize Quest Tracker"
-                        className="w-6 h-6 rounded-lg bg-rose-600/80 hover:bg-rose-500 flex items-center justify-center text-white cursor-pointer"
+                        title="Minimize Mission Tracker"
+                        className="w-5 h-5 rounded-md bg-purple-900/80 hover:bg-rose-500 flex items-center justify-center text-white cursor-pointer"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-3 h-3" />
                       </button>
                     </div>
                   </div>
 
                   <div className="space-y-1.5">
-                    {pinnedQuests.slice(0, 2).map((q) => {
+                    {pinnedQuests.slice(0, 3).map((q) => {
                       const isReady = q.currentValue >= q.targetValue;
                       const pct = Math.min(
                         100,
@@ -3726,7 +4135,7 @@ export default function App() {
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex items-center gap-1 min-w-0">
                               <span className="text-xs shrink-0">{q.badgeEmoji}</span>
-                              <span className="text-[11px] font-black text-white truncate">
+                              <span className="text-[10.5px] font-black text-white truncate">
                                 {q.title}
                               </span>
                             </div>
@@ -3757,14 +4166,14 @@ export default function App() {
                                 onClick={() => handleClaimQuest(q.id)}
                                 className="px-2 py-0.5 rounded-md bg-gradient-to-r from-amber-400 to-emerald-400 text-slate-950 font-black text-[9px] uppercase cursor-pointer border border-[#111116] shadow"
                               >
-                                🎁 CLAIM ({questStreakMultiplier}x)
+                                🎁 CLAIM
                               </button>
                             ) : (
                               <button
                                 onClick={() => handleQuestQuickAction(q)}
                                 className="px-2 py-0.5 rounded-md bg-cyan-400/20 hover:bg-cyan-400/35 border border-cyan-400/60 text-cyan-200 font-black text-[9px] uppercase cursor-pointer"
                               >
-                                ⚡ {q.actionLabel}
+                                {q.actionLabel}
                               </button>
                             )}
                           </div>
@@ -5214,6 +5623,14 @@ export default function App() {
                             });
                             if (targetBooth) {
                               serveVipBoothBottleService(targetBooth.uid, selectedBottleTray, cName);
+                              triggerPaparazziVipMiniGame(
+                                cName,
+                                targetBooth.uid,
+                                activeFloor,
+                                targetBooth.gridX + 0.32,
+                                targetBooth.gridY + 0.28,
+                                true
+                              );
                             }
                           }}
                           className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 border border-[#111116] text-slate-950 font-black text-[11px] cursor-pointer"
@@ -5388,13 +5805,16 @@ export default function App() {
                     </div>
 
                     {unclaimedQuestCount > 0 && (
-                      <span className="text-[10px] font-black text-emerald-300 uppercase">
-                        ✨ {unclaimedQuestCount} Quest{unclaimedQuestCount > 1 ? 's' : ''} Ready to Claim!
-                      </span>
+                      <button
+                        onClick={handleClaimAllQuests}
+                        className="px-3 py-1 rounded-lg bg-gradient-to-r from-amber-400 via-yellow-300 to-emerald-400 hover:brightness-110 text-slate-950 font-black text-[10px] uppercase cursor-pointer border border-[#111116] shadow"
+                      >
+                        ✨ Claim All Ready ({unclaimedQuestCount})
+                      </button>
                     )}
                   </div>
 
-                  {/* Escalating Quest Cards Grid */}
+                  {/* Escalating Club Mission Cards Grid */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
                     {filteredQuests.map((q) => {
                       const isDone = q.currentValue >= q.targetValue;
@@ -5455,14 +5875,28 @@ export default function App() {
                               +${boostedCash.toLocaleString()} · +{q.rewardGems}💎 · +{boostedXp} XP
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1">
                               {!isDone && (
-                                <button
-                                  onClick={() => handleQuestQuickAction(q)}
-                                  className="px-2.5 py-1 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/35 border border-cyan-400/60 text-cyan-200 text-[10px] font-black uppercase cursor-pointer"
-                                >
-                                  ⚡ {q.actionLabel}
-                                </button>
+                                <>
+                                  <button
+                                    onClick={() => handleQuestQuickAction(q)}
+                                    className="px-2 py-1 rounded-lg bg-cyan-400/20 hover:bg-cyan-400/35 border border-cyan-400/60 text-cyan-200 text-[10px] font-black uppercase cursor-pointer"
+                                    title="Perform this club action now"
+                                  >
+                                    {q.actionLabel}
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      soundEngine.unlockAudio();
+                                      soundEngine.playClick();
+                                      setActiveChallengeQuest(q);
+                                    }}
+                                    className="px-1.5 py-1 rounded-lg bg-purple-900/70 hover:bg-purple-800 border border-purple-400/40 text-purple-200 text-[10px] font-black cursor-pointer"
+                                    title="Play Optional Skill Mini-Game for Instant Completion"
+                                  >
+                                    🎮
+                                  </button>
+                                </>
                               )}
                               <button
                                 disabled={!isDone}
@@ -5783,11 +6217,10 @@ export default function App() {
       {/* =====================================================================
           PERSISTENT EXTERNAL STREAMING MINI-TURNTABLE DOCK
           - Keeps <div id="neon-nights-yt-player" /> mounted at all times (required by YouTube IFrame Player API ToS)
-          - Renders Official Spotify Embed / Apple Music Embed turntable preview when playing in Free/Embed mode
-          - Toggleable between Expanded Mini-Turntable and Compact Corner Pill
+          - State-managed minimize/collapse feature: shrinks to a compact 40x40 thumbnail & title pill when minimized to minimize screen footprint while keeping the live audio stream active
          ===================================================================== */}
       <div
-        className={`fixed bottom-[76px] right-2.5 z-[60] transition-all duration-200 ${
+        className={`fixed bottom-[76px] right-2.5 z-[60] transition-all duration-300 ${
           streamState.activeService === 'YOUTUBE' ||
           streamState.activeService === 'SPOTIFY' ||
           streamState.activeService === 'APPLE'
@@ -5795,90 +6228,207 @@ export default function App() {
             : 'opacity-0 pointer-events-none w-1 h-1 overflow-hidden'
         }`}
       >
-        <div className="rounded-2xl bg-[#120b24]/98 border-2 border-cyan-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.85)] overflow-hidden text-white">
-          {/* Mini-Turntable Header */}
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#1b1136] border-b border-purple-500/30">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
-                  streamState.activeService === 'YOUTUBE'
-                    ? 'bg-[#FF0000] text-white'
-                    : streamState.activeService === 'SPOTIFY'
-                    ? 'bg-[#1DB954] text-slate-950'
-                    : 'bg-[#FA243C] text-white'
+        {isTurntableDockMinimized ? (
+          /* COLLAPSED / MINIMIZED STATE: Compact 40x40 Thumbnail + Title Pill */
+          <div className="flex items-center gap-2 p-1 pr-2 rounded-full bg-[#120b24]/95 backdrop-blur-md border border-cyan-400/70 shadow-[0_6px_20px_rgba(0,0,0,0.85),0_0_12px_rgba(34,211,238,0.22)] text-white">
+            {/* 40x40 Track Thumbnail with Live Play/Pause Overlay */}
+            <button
+              type="button"
+              onClick={handleTogglePauseMusic}
+              title={isMusicPaused ? 'Resume Audio Stream' : 'Pause Audio Stream'}
+              className="relative w-10 h-10 rounded-full overflow-hidden border-2 border-[#FF0000] shrink-0 group cursor-pointer bg-black"
+            >
+              <img
+                src={
+                  streamState.activeExternalTrack?.thumbnailUrl ||
+                  (streamState.activeExternalTrack?.externalId
+                    ? `https://i.ytimg.com/vi/${streamState.activeExternalTrack.externalId}/hqdefault.jpg`
+                    : 'https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg')
+                }
+                alt={streamState.activeExternalTrack?.title || currentTrack.title}
+                className={`w-10 h-10 object-cover transition-transform duration-500 ${
+                  !isMusicPaused ? 'scale-105' : 'opacity-65'
                 }`}
-              >
-                {streamState.activeService} TURNTABLE
+              />
+              <span className="absolute inset-0 bg-black/40 group-hover:bg-black/55 flex items-center justify-center transition-colors">
+                {isMusicPaused ? (
+                  <Play className="w-4 h-4 text-white fill-white" />
+                ) : (
+                  <Pause className="w-3.5 h-3.5 text-cyan-300" />
+                )}
               </span>
-              <span className="text-[10px] font-black text-white truncate max-w-[140px]">
-                {streamState.activeExternalTrack?.title || currentTrack.title}
+            </button>
+
+            {/* Compact Title & Live Stream Status Pill */}
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick();
+                setIsTurntableDockMinimized(false);
+                streamingMusicManager.setYtMinimized(false);
+              }}
+              title="Click to Expand Video Player"
+              className="flex flex-col items-start min-w-0 max-w-[118px] text-left cursor-pointer group"
+            >
+              <div className="flex items-center gap-1">
+                <span
+                  className={`px-1 py-0.2 rounded text-[7px] font-black uppercase leading-tight ${
+                    streamState.activeService === 'YOUTUBE'
+                      ? 'bg-[#FF0000] text-white'
+                      : streamState.activeService === 'SPOTIFY'
+                      ? 'bg-[#1DB954] text-slate-950'
+                      : 'bg-[#FA243C] text-white'
+                  }`}
+                >
+                  {streamState.activeService === 'YOUTUBE' ? 'YT' : streamState.activeService}
+                </span>
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    !isMusicPaused ? 'bg-emerald-400 animate-ping' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="text-[8px] font-mono font-bold text-cyan-300 group-hover:underline">
+                  EXPAND
+                </span>
+              </div>
+              <span className="text-[10px] font-black text-white truncate w-full mt-0.5">
+                {formatCompactStreamTitle(
+                  streamState.activeExternalTrack?.title || currentTrack.title,
+                  16
+                )}
               </span>
-            </div>
+            </button>
+
+            {/* Expand & Stop Controls */}
             <div className="flex items-center gap-1 shrink-0">
               <button
-                onClick={() => setIsTurntableDockMinimized((m) => !m)}
-                className="px-1.5 py-0.5 rounded bg-purple-900 hover:bg-purple-800 text-[9px] font-black text-cyan-300 cursor-pointer"
-                title={isTurntableDockMinimized ? 'Expand Mini-Turntable' : 'Minimize Mini-Turntable'}
+                type="button"
+                onClick={() => {
+                  soundEngine.playClick();
+                  setIsTurntableDockMinimized(false);
+                  streamingMusicManager.setYtMinimized(false);
+                }}
+                className="w-6 h-6 rounded-full bg-purple-900/90 hover:bg-purple-700 border border-cyan-400/50 text-[10px] font-black text-cyan-200 flex items-center justify-center cursor-pointer"
+                title="Expand YouTube Player"
               >
-                {isTurntableDockMinimized ? 'EXPAND' : 'HIDE'}
+                ⤢
               </button>
               <button
+                type="button"
                 onClick={() => {
                   streamingMusicManager.switchToBuiltInSynthOrUpload(false);
                   handleSelectSong(INITIAL_CLUB_SONGS[0]);
                 }}
-                className="w-5 h-5 rounded bg-rose-600/80 hover:bg-rose-500 flex items-center justify-center text-white cursor-pointer"
-                title="Switch back to Built-in Club Synth"
+                className="w-6 h-6 rounded-full bg-rose-600/85 hover:bg-rose-500 flex items-center justify-center text-white cursor-pointer"
+                title="Stop Stream & Switch to Club Synth"
               >
                 <X className="w-3 h-3" />
               </button>
             </div>
           </div>
+        ) : (
+          /* EXPANDED STATE: Video Player with Minimize/Collapse Header */
+          <div className="rounded-2xl bg-[#120b24]/98 border-2 border-cyan-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.88)] overflow-hidden text-white">
+            <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#1b1136] border-b border-purple-500/30">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <img
+                  src={
+                    streamState.activeExternalTrack?.thumbnailUrl ||
+                    (streamState.activeExternalTrack?.externalId
+                      ? `https://i.ytimg.com/vi/${streamState.activeExternalTrack.externalId}/hqdefault.jpg`
+                      : 'https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg')
+                  }
+                  alt=""
+                  className="w-5 h-5 rounded-md object-cover border border-[#FF0000] shrink-0"
+                />
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
+                    streamState.activeService === 'YOUTUBE'
+                      ? 'bg-[#FF0000] text-white'
+                      : streamState.activeService === 'SPOTIFY'
+                      ? 'bg-[#1DB954] text-slate-950'
+                      : 'bg-[#FA243C] text-white'
+                  }`}
+                >
+                  {streamState.activeService === 'YOUTUBE' ? 'YT' : streamState.activeService}
+                </span>
+                <span className="text-[10px] font-black text-white truncate max-w-[115px]">
+                  {formatCompactStreamTitle(
+                    streamState.activeExternalTrack?.title || currentTrack.title,
+                    16
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick();
+                    setIsTurntableDockMinimized(true);
+                    streamingMusicManager.setYtMinimized(true);
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-purple-900 hover:bg-purple-800 border border-cyan-400/50 text-[8.5px] font-black text-cyan-300 cursor-pointer"
+                  title="Collapse to 40x40 Thumbnail Pill (Keeps Audio Playing)"
+                >
+                  — MINIMIZE
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    streamingMusicManager.switchToBuiltInSynthOrUpload(false);
+                    handleSelectSong(INITIAL_CLUB_SONGS[0]);
+                  }}
+                  className="w-5 h-5 rounded-md bg-rose-600/80 hover:bg-rose-500 flex items-center justify-center text-white cursor-pointer"
+                  title="Switch back to Built-in Club Synth"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
 
-          {/* YouTube IFrame Player Container (Always mounted in DOM for YT.Player API) */}
-          <div
-            className={`${
-              streamState.activeService === 'YOUTUBE' && !isTurntableDockMinimized
-                ? 'w-[260px] h-[146px]'
-                : 'w-[1px] h-[1px] opacity-0 overflow-hidden'
-            } bg-black relative`}
-          >
-            <div id="neon-nights-yt-player" className="w-full h-full" />
+            {/* Spotify Official Embed IFrame Fallback */}
+            {streamState.activeService === 'SPOTIFY' &&
+              streamState.activeExternalTrack?.embedUrl && (
+                <div className="w-[260px] h-[80px] bg-black">
+                  <iframe
+                    src={streamState.activeExternalTrack.embedUrl}
+                    width="100%"
+                    height="80"
+                    allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                    loading="lazy"
+                    title="Spotify Club Turntable"
+                    className="border-0"
+                  />
+                </div>
+              )}
+
+            {/* Apple Music Official Embed IFrame Fallback */}
+            {streamState.activeService === 'APPLE' &&
+              streamState.activeExternalTrack?.embedUrl && (
+                <div className="w-[260px] h-[150px] bg-black">
+                  <iframe
+                    src={streamState.activeExternalTrack.embedUrl}
+                    width="100%"
+                    height="150"
+                    allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
+                    sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
+                    title="Apple Music Club Turntable"
+                    className="border-0"
+                  />
+                </div>
+              )}
           </div>
+        )}
 
-          {/* Spotify Official Embed IFrame Fallback (for Free Spotify Accounts or 1-Click Previews) */}
-          {streamState.activeService === 'SPOTIFY' &&
-            streamState.activeExternalTrack?.embedUrl &&
-            !isTurntableDockMinimized && (
-              <div className="w-[280px] h-[80px] bg-black">
-                <iframe
-                  src={streamState.activeExternalTrack.embedUrl}
-                  width="100%"
-                  height="80"
-                  allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                  loading="lazy"
-                  title="Spotify Club Turntable"
-                  className="border-0"
-                />
-              </div>
-            )}
-
-          {/* Apple Music Official Embed IFrame Fallback */}
-          {streamState.activeService === 'APPLE' &&
-            streamState.activeExternalTrack?.embedUrl &&
-            !isTurntableDockMinimized && (
-              <div className="w-[280px] h-[150px] bg-black">
-                <iframe
-                  src={streamState.activeExternalTrack.embedUrl}
-                  width="100%"
-                  height="150"
-                  allow="autoplay *; encrypted-media *; fullscreen *; clipboard-write"
-                  sandbox="allow-forms allow-popups allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation-by-user-activation"
-                  title="Apple Music Club Turntable"
-                  className="border-0"
-                />
-              </div>
-            )}
+        {/* Persistent YouTube IFrame Player Container (Never unmounts so audio stream stays active when collapsed to the 40x40 pill) */}
+        <div
+          className={`${
+            streamState.activeService === 'YOUTUBE' && !isTurntableDockMinimized
+              ? 'w-[240px] h-[135px] rounded-b-2xl border-x-2 border-b-2 border-cyan-400/80 shadow-[0_8px_24px_rgba(0,0,0,0.88)] -mt-1'
+              : 'w-[1px] h-[1px] opacity-0 pointer-events-none'
+          } bg-black overflow-hidden relative transition-all duration-200`}
+        >
+          <div id="neon-nights-yt-player" className="w-full h-full" />
         </div>
       </div>
 

@@ -41,14 +41,28 @@ export interface StreamingStateSnapshot {
   appleSearchResults: ExternalStreamingTrack[];
 }
 
+// Helper: Clean & shorten long YouTube / streaming track titles so they never clutter the HUD
+export function formatCompactStreamTitle(rawTitle: string, maxLen: number = 18): string {
+  if (!rawTitle) return 'YT Mix';
+  let cleaned = rawTitle
+    .replace(/\s*[([][^)\]]*(?:official|video|audio|lyrics|lyric|4k|hd|hq|live|stream|mv|visualizer|remix)[^)\]]*[)\]]/gi, '')
+    .replace(/\s*\([a-zA-Z0-9_-]{11}\)\s*$/g, '')
+    .replace(/^YouTube Club Stream\s*/i, 'YT Mix ')
+    .split(/\s+[—–|-]\s+/)[0]
+    .trim();
+  if (!cleaned) cleaned = rawTitle.trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(8, maxLen - 1)).trim()}…`;
+}
+
 // 6 Curated Embeddable 24/7 Club & Electronic YouTube Mixes (Playable with 1 Click, No API Key Needed)
 export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
   {
     id: 'yt_synthwave_radio',
     service: 'YOUTUBE',
     externalId: '4xDzrJKXOOY',
-    title: 'Synthwave Radio — ChillSynth / Retro Electro Mix',
-    artist: 'Lofi Girl Synthwave',
+    title: 'Synthwave Radio',
+    artist: 'Lofi Girl',
     genre: 'Electro',
     bpm: 124,
     thumbnailUrl: 'https://i.ytimg.com/vi/4xDzrJKXOOY/hqdefault.jpg',
@@ -57,8 +71,8 @@ export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
     id: 'yt_lofi_girl',
     service: 'YOUTUBE',
     externalId: 'jfKfPfyJRdk',
-    title: 'Lofi Hip Hop Radio — Late Night Lounge Beats',
-    artist: 'Lofi Girl 24/7 Live',
+    title: 'Lofi Lounge',
+    artist: 'Lofi Girl',
     genre: 'Hip Hop',
     bpm: 94,
     thumbnailUrl: 'https://i.ytimg.com/vi/jfKfPfyJRdk/hqdefault.jpg',
@@ -67,8 +81,8 @@ export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
     id: 'yt_chillhop_radio',
     service: 'YOUTUBE',
     externalId: '5yx6BWlEVcY',
-    title: 'Chillhop Radio — Jazzy & Funky Rooftop Groove',
-    artist: 'Chillhop Music',
+    title: 'Chillhop Groove',
+    artist: 'Chillhop',
     genre: 'Hip Hop',
     bpm: 98,
     thumbnailUrl: 'https://i.ytimg.com/vi/5yx6BWlEVcY/hqdefault.jpg',
@@ -77,8 +91,8 @@ export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
     id: 'yt_ncs_arcade',
     service: 'YOUTUBE',
     externalId: '2tPg2M_a72w',
-    title: 'NCS 24/7 Electronic Dance & Bass Club Stream',
-    artist: 'NoCopyrightSounds',
+    title: 'NCS Club Bass',
+    artist: 'NCS',
     genre: 'Dance',
     bpm: 128,
     thumbnailUrl: 'https://i.ytimg.com/vi/2tPg2M_a72w/hqdefault.jpg',
@@ -87,8 +101,8 @@ export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
     id: 'yt_house_sunset',
     service: 'YOUTUBE',
     externalId: '36YnV9STBqc',
-    title: 'The Good Life Radio — Deep House & Ibiza Club Mix',
-    artist: 'Sensual Musique',
+    title: 'Ibiza Deep House',
+    artist: 'Good Life',
     genre: 'Dance',
     bpm: 124,
     thumbnailUrl: 'https://i.ytimg.com/vi/36YnV9STBqc/hqdefault.jpg',
@@ -97,8 +111,8 @@ export const CURATED_YOUTUBE_MIXES: ExternalStreamingTrack[] = [
     id: 'yt_nightride_fm',
     service: 'YOUTUBE',
     externalId: 'UedTcufyrHc',
-    title: 'Nightride FM — Cyberpunk & Darksynth Club Stream',
-    artist: 'Nightride FM',
+    title: 'Nightride FM',
+    artist: 'Nightride',
     genre: 'Electro',
     bpm: 130,
     thumbnailUrl: 'https://i.ytimg.com/vi/UedTcufyrHc/hqdefault.jpg',
@@ -392,7 +406,7 @@ class StreamingMusicManager {
     volume: 0.88,
     toastMessage: null,
     ytReady: false,
-    ytMinimized: false,
+    ytMinimized: true,
     spotifyConnected: false,
     spotifyIsPremium: false,
     spotifyUserName: null,
@@ -1041,29 +1055,41 @@ class StreamingMusicManager {
       void this.musicKit?.pause();
     }
 
-    this.state.activeService = track.service;
-    this.state.activeExternalTrack = track;
+    const compactTitle =
+      track.service === 'YOUTUBE'
+        ? formatCompactStreamTitle(track.title, 18)
+        : formatCompactStreamTitle(track.title, 24);
+    const normalizedTrack: ExternalStreamingTrack = {
+      ...track,
+      title: compactTitle,
+    };
+
+    this.state.activeService = normalizedTrack.service;
+    this.state.activeExternalTrack = normalizedTrack;
+    if (normalizedTrack.service === 'YOUTUBE') {
+      this.state.ytMinimized = true;
+    }
     this.state.isPlaying = true;
     this.emit();
 
     // 2. Start playback on the selected external service
-    if (track.service === 'YOUTUBE') {
+    if (normalizedTrack.service === 'YOUTUBE') {
       if (this.ytPlayer && this.state.ytReady) {
-        this.ytPlayer.loadVideoById(track.externalId);
+        this.ytPlayer.loadVideoById(normalizedTrack.externalId);
         this.ytPlayer.playVideo();
       } else {
-        this.ytPendingVideoId = track.externalId;
+        this.ytPendingVideoId = normalizedTrack.externalId;
         this.ensureYouTubeApiLoaded();
       }
-    } else if (track.service === 'SPOTIFY') {
+    } else if (normalizedTrack.service === 'SPOTIFY') {
       if (
         this.state.spotifyIsPremium &&
         this.state.spotifyDeviceId &&
         this.spotifyAccessToken
       ) {
-        const body = track.isPlaylist
-          ? { context_uri: `spotify:playlist:${track.externalId}` }
-          : { uris: [`spotify:track:${track.externalId}`] };
+        const body = normalizedTrack.isPlaylist
+          ? { context_uri: `spotify:playlist:${normalizedTrack.externalId}` }
+          : { uris: [`spotify:track:${normalizedTrack.externalId}`] };
         void fetch(
           `https://api.spotify.com/v1/me/player/play?device_id=${this.state.spotifyDeviceId}`,
           {
@@ -1076,13 +1102,13 @@ class StreamingMusicManager {
           }
         );
       }
-    } else if (track.service === 'APPLE') {
+    } else if (normalizedTrack.service === 'APPLE') {
       if (this.musicKit && this.state.appleConnected) {
         void this.musicKit
           .setQueue(
-            track.isPlaylist
-              ? { playlist: track.externalId }
-              : { song: track.externalId }
+            normalizedTrack.isPlaylist
+              ? { playlist: normalizedTrack.externalId }
+              : { song: normalizedTrack.externalId }
           )
           .then(() => this.musicKit?.play());
       }
@@ -1091,32 +1117,32 @@ class StreamingMusicManager {
     // 3. Sync with the main game HUD "Now Playing" card & genre mood lighting
     if (this.onTrackSelectedCallback) {
       const clubTrack: ClubSongTrack = {
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        vibeDesc: `${track.service} Live Stream`,
-        genre: track.genre || 'Dance',
-        bpm: track.bpm || 124,
+        id: normalizedTrack.id,
+        title: compactTitle,
+        artist: normalizedTrack.artist,
+        vibeDesc: `${normalizedTrack.service} Live Stream`,
+        genre: normalizedTrack.genre || 'Dance',
+        bpm: normalizedTrack.bpm || 124,
         durationSec: 240,
         bonus:
-          track.service === 'YOUTUBE'
+          normalizedTrack.service === 'YOUTUBE'
             ? '+45% YouTube Club Stream Hype'
-            : track.service === 'SPOTIFY'
+            : normalizedTrack.service === 'SPOTIFY'
             ? '+50% Spotify Turntable Hype'
             : '+50% Apple Music Club Hype',
         accentColor:
-          track.service === 'YOUTUBE'
+          normalizedTrack.service === 'YOUTUBE'
             ? '#FF0000'
-            : track.service === 'SPOTIFY'
+            : normalizedTrack.service === 'SPOTIFY'
             ? '#1DB954'
             : '#FA243C',
         secondaryColor: '#a855f7',
         unlockLevel: 1,
         patternId: 'pat_dance_1',
-        streamingSource: track.service,
-        externalId: track.externalId,
-        thumbnailUrl: track.thumbnailUrl,
-        externalUrl: track.embedUrl,
+        streamingSource: normalizedTrack.service,
+        externalId: normalizedTrack.externalId,
+        thumbnailUrl: normalizedTrack.thumbnailUrl,
+        externalUrl: normalizedTrack.embedUrl,
       };
       this.onTrackSelectedCallback(clubTrack);
     }

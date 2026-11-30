@@ -229,8 +229,8 @@ export const HypeBlastOverlay: React.FC<HypeBlastOverlayProps> = ({ blastEvent }
                     <path
                       d="M16 2 Q16 16 30 16 Q16 16 16 30 Q16 16 2 16 Q16 16 16 2 Z"
                       fill={p.color}
-                      stroke="#150d2a"
-                      strokeWidth="2"
+                      stroke="rgba(255, 255, 255, 0.55)"
+                      strokeWidth="1.5"
                       strokeLinejoin="round"
                     />
                   )}
@@ -238,8 +238,8 @@ export const HypeBlastOverlay: React.FC<HypeBlastOverlayProps> = ({ blastEvent }
                     <polygon
                       points="18,2 6,17 15,17 12,30 26,13 17,13"
                       fill={p.color}
-                      stroke="#150d2a"
-                      strokeWidth="2"
+                      stroke="rgba(255, 255, 255, 0.55)"
+                      strokeWidth="1.5"
                       strokeLinejoin="round"
                     />
                   )}
@@ -247,13 +247,13 @@ export const HypeBlastOverlay: React.FC<HypeBlastOverlayProps> = ({ blastEvent }
                     <polygon
                       points="16,3 28,16 16,29 4,16"
                       fill={p.color}
-                      stroke="#150d2a"
-                      strokeWidth="2"
+                      stroke="rgba(255, 255, 255, 0.55)"
+                      strokeWidth="1.5"
                       strokeLinejoin="round"
                     />
                   )}
                   {p.kind === 'NOTE' && (
-                    <g fill={p.color} stroke="#150d2a" strokeWidth="1.8">
+                    <g fill={p.color} stroke="rgba(255, 255, 255, 0.5)" strokeWidth="1.4">
                       <circle cx="10" cy="24" r="5" />
                       <circle cx="24" cy="21" r="5" />
                       <path
@@ -280,26 +280,26 @@ export const HypeBlastOverlay: React.FC<HypeBlastOverlayProps> = ({ blastEvent }
             })}
           </div>
 
-          {/* 3. FLOATING "HYPE BLAST!" COMIC BANNER BADGE */}
+          {/* 3. COMPACT TOP-OFFSET HYPE TAG (Floats high above the club so it never covers dancers) */}
           <div
             className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap text-center"
             style={{
               transform: triggered
-                ? 'translate3d(-50%, -96px, 0) scale(1.05)'
-                : 'translate3d(-50%, -18px, 0) scale(0.55)',
-              opacity: triggered ? 0 : 1,
+                ? 'translate3d(-50%, -185px, 0) scale(0.96)'
+                : 'translate3d(-50%, -135px, 0) scale(0.75)',
+              opacity: triggered ? 0 : 0.88,
               transition:
-                'transform 920ms cubic-bezier(0.16, 1, 0.3, 1), opacity 920ms ease-in',
+                'transform 880ms cubic-bezier(0.16, 1, 0.3, 1), opacity 880ms ease-in',
               willChange: 'transform, opacity',
             }}
           >
-            <div className="inline-flex flex-col items-center px-3.5 py-1.5 rounded-2xl bg-[#150d2a]/90 border-2 border-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.7)]">
-              <div className="text-xs sm:text-sm font-black tracking-wider uppercase text-amber-300 drop-shadow">
-                ⚡ HYPE BLAST! +{event.hypeDelta} HYPE ⚡
-              </div>
-              <div className="text-[11px] sm:text-xs font-mono font-extrabold text-cyan-300">
-                VIBE MULTIPLIER {event.multiplierText}
-              </div>
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#2a1c54]/50 backdrop-blur-md border border-cyan-300/45 shadow-sm">
+              <span className="text-[11px] font-extrabold tracking-wide uppercase text-amber-200">
+                ⚡ +{event.hypeDelta} HYPE
+              </span>
+              <span className="text-[10px] font-mono font-bold text-cyan-200">
+                · {event.multiplierText}
+              </span>
             </div>
           </div>
         </div>

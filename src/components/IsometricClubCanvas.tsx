@@ -373,6 +373,14 @@ interface IsometricClubCanvasProps {
     eventType: 'GUEST_ORDERED' | 'WAITER_DELIVERED' | 'TAPPED_BOOTH',
     guestName?: string
   ) => void;
+  onCelebrityReachedVipBooth?: (
+    guestId: string,
+    celebrityName: string,
+    boothUid: string,
+    floor: FloorLevel,
+    gridX: number,
+    gridY: number
+  ) => void;
   cameraZoom: number;
   cameraResetTick: number;
   onZoomChange?: (nextZoom: number) => void;
@@ -1259,6 +1267,27 @@ function drawInteractiveFloorDropPickups(
   }
 }
 
+function brightenHexColor(hexColor: string, mixWithWhite: number = 0.45): string {
+  const clean = (hexColor || '#fef08a').replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean.padEnd(6, 'f').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return '#fef9c3';
+  const r0 = (num >> 16) & 255;
+  const g0 = (num >> 8) & 255;
+  const b0 = num & 255;
+  const u = Math.max(0, Math.min(1, mixWithWhite));
+  const r = Math.round(r0 + (255 - r0) * u);
+  const g = Math.round(g0 + (255 - g0) * u);
+  const b = Math.round(b0 + (255 - b0) * u);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
 /**
  * On-Canvas Hype Combo Streak & Fever Multiplier Banner (renders when combo.count >= 2).
  */
@@ -1296,9 +1325,9 @@ function drawHypeComboStreakOverlay(
   ctx.shadowBlur = (12 + Math.sin(t * 10) * 4) * uiScale;
 
   const bgGrad = ctx.createLinearGradient(x, y, x + badgeW, y + badgeH);
-  bgGrad.addColorStop(0, 'rgba(13, 7, 34, 0.94)');
-  bgGrad.addColorStop(0.5, 'rgba(30, 14, 64, 0.94)');
-  bgGrad.addColorStop(1, 'rgba(13, 7, 34, 0.94)');
+  bgGrad.addColorStop(0, 'rgba(42, 26, 86, 0.54)');
+  bgGrad.addColorStop(0.5, 'rgba(64, 34, 118, 0.58)');
+  bgGrad.addColorStop(1, 'rgba(42, 26, 86, 0.54)');
 
   fillStrokeRoundedRect(
     ctx,
@@ -1308,8 +1337,8 @@ function drawHypeComboStreakOverlay(
     badgeH,
     12 * uiScale,
     bgGrad,
-    accentHex,
-    2.2 * uiScale
+    hexToRgba(accentHex, 0.62),
+    1.5 * uiScale
   );
   ctx.shadowBlur = 0;
 
@@ -1317,15 +1346,15 @@ function drawHypeComboStreakOverlay(
   const titleText = isFever
     ? `🔥 x${mult} FEVER COMBO!`
     : `⚡ x${mult} HYPE COMBO!`;
-  ctx.font = `900 ${Math.max(11, Math.round(13.5 * uiScale))}px "Outfit", sans-serif`;
+  ctx.font = `800 ${Math.max(11, Math.round(13 * uiScale))}px "Outfit", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffffff';
   ctx.fillText(titleText, x + badgeW * 0.5, y + 14.5 * uiScale);
 
   // Subtitle reward readout
-  ctx.font = `800 ${Math.max(8, Math.round(9.5 * uiScale))}px "JetBrains Mono", monospace`;
-  ctx.fillStyle = accentHex;
+  ctx.font = `700 ${Math.max(8, Math.round(9.5 * uiScale))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = brightenHexColor(accentHex, 0.38);
   ctx.fillText(
     combo.lastRewardText || `${combo.count} STREAK • TAP DROPS!`,
     x + badgeW * 0.5,
@@ -1335,7 +1364,7 @@ function drawHypeComboStreakOverlay(
   // Remaining combo timer progress bar
   const barPad = 12 * uiScale;
   const barW = badgeW - barPad * 2;
-  const barH = 4.5 * uiScale;
+  const barH = 4.2 * uiScale;
   const barX = x + barPad;
   const barY = y + badgeH - 8.5 * uiScale;
   const ratio = Math.max(0, Math.min(1, combo.timer / Math.max(0.1, combo.maxTimer)));
@@ -1347,7 +1376,7 @@ function drawHypeComboStreakOverlay(
     barW,
     barH,
     2.2 * uiScale,
-    'rgba(15, 23, 42, 0.9)'
+    'rgba(255, 255, 255, 0.18)'
   );
   if (ratio > 0.01) {
     fillStrokeRoundedRect(
@@ -1357,7 +1386,7 @@ function drawHypeComboStreakOverlay(
       barW * ratio,
       barH,
       2.2 * uiScale,
-      accentHex
+      brightenHexColor(accentHex, 0.25)
     );
   }
 
@@ -1486,41 +1515,6 @@ function drawSyncToBeatDanceFloorRing(
   }
 
   ctx.globalCompositeOperation = prevComp;
-
-  // 4. Compact 'SYNC-TO-BEAT' pill callout on the dance floor edge during the opening 4.5s
-  const elapsed = seq.maxTimer - seq.timer;
-  if (elapsed < 4.8) {
-    const badgeAlpha =
-      Math.min(1, elapsed / 0.25) * Math.min(1, (4.8 - elapsed) / 0.8);
-    const pillScale = scale * (1 + sequencer.kickPeak * 0.08);
-    const label = `🎵 SYNC-TO-BEAT • ${Math.max(5, syncedDancers.length)}x CREW`;
-    ctx.save();
-    ctx.globalAlpha = badgeAlpha;
-    ctx.font = `900 ${Math.max(9, Math.round(10.5 * pillScale))}px "Outfit", sans-serif`;
-    const textW = ctx.measureText(label).width;
-    const pillW = textW + 18 * pillScale;
-    const pillH = 20 * pillScale;
-    const px = centerPt.x - pillW * 0.5;
-    const py = centerPt.y + 18 * scale;
-
-    fillStrokeRoundedRect(
-      ctx,
-      px,
-      py,
-      pillW,
-      pillH,
-      pillH * 0.5,
-      'rgba(13, 7, 34, 0.92)',
-      primaryHex,
-      1.8 * pillScale
-    );
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(label, centerPt.x, py + pillH * 0.52);
-    ctx.restore();
-  }
-
   ctx.restore();
 }
 
@@ -1553,6 +1547,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
   onSpriteMoodListReport,
   activeBottleServices,
   onBottleServiceEvent,
+  onCelebrityReachedVipBooth,
   cameraZoom,
   cameraResetTick,
   onZoomChange,
@@ -2067,6 +2062,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     onSpriteMoodListReport,
     activeBottleServices,
     onBottleServiceEvent,
+    onCelebrityReachedVipBooth,
     cameraZoom,
     onZoomChange,
     isEcoMode,
@@ -2106,6 +2102,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
     onSpriteMoodListReport,
     activeBottleServices,
     onBottleServiceEvent,
+    onCelebrityReachedVipBooth,
     cameraZoom,
     onZoomChange,
     isEcoMode,
@@ -3647,13 +3644,78 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
           }
         }
 
-        // State-based Social Interaction ('HIGH_FIVE' & 'HANDSHAKE') Frame Updates between nearby club guests
+        // 1-Grid-Tile Conversational 'Lean-In' Engagement & State-Based Social Interaction ('HIGH_FIVE' & 'HANDSHAKE')
+        // Enforces a 30-second pairwise interaction cooldown so the same two guests cannot spam lean-in + handshake/high-five
         if ((guest.socialInteractionCooldown ?? 0) > 0) {
           guest.socialInteractionCooldown = Math.max(
             0,
             (guest.socialInteractionCooldown ?? 0) - dt
           );
         }
+        if (guest.socialPairCooldowns) {
+          for (const partnerId of Object.keys(guest.socialPairCooldowns)) {
+            const nextRem = (guest.socialPairCooldowns[partnerId] ?? 0) - dt;
+            if (nextRem <= 0) {
+              delete guest.socialPairCooldowns[partnerId];
+            } else {
+              guest.socialPairCooldowns[partnerId] = nextRem;
+            }
+          }
+        }
+
+        const canSocializeInterior =
+          !isExteriorGuestState(guest.state) &&
+          guest.state !== 'CLIMBING_STAIRS' &&
+          guest.state !== 'DESCENDING_STAIRS';
+
+        // Detect closest eligible neighbor within 1.0 grid tile (excluding partners on the 30s pairwise cooldown)
+        let closestWithinOneTile: GuestAgent | null = null;
+        let closestOneTileDist = 1.0;
+
+        if (canSocializeInterior && !guest.socialInteractionType) {
+          for (let nIdx = 0; nIdx < guests.length; nIdx++) {
+            const candidate = guests[nIdx];
+            if (
+              candidate.id === guest.id ||
+              candidate.floor !== guest.floor ||
+              isExteriorGuestState(candidate.state) ||
+              candidate.state === 'CLIMBING_STAIRS' ||
+              candidate.state === 'DESCENDING_STAIRS' ||
+              (guest.socialPairCooldowns?.[candidate.id] ?? 0) > 0 ||
+              (candidate.socialPairCooldowns?.[guest.id] ?? 0) > 0
+            ) {
+              continue;
+            }
+            const d = Math.hypot(
+              candidate.gridX - guest.gridX,
+              candidate.gridY - guest.gridY
+            );
+            if (d >= 0.12 && d <= 1.0 && d <= closestOneTileDist) {
+              closestOneTileDist = d;
+              closestWithinOneTile = candidate;
+            }
+          }
+        }
+
+        if (closestWithinOneTile && !guest.socialInteractionType) {
+          const guestIsoX = guest.gridX - guest.gridY;
+          const neighborIsoX = closestWithinOneTile.gridX - closestWithinOneTile.gridY;
+          const leanDir: -1 | 1 = neighborIsoX >= guestIsoX ? 1 : -1;
+          // Distance-weighted proximity intensity (stronger as they step inside 1.0 grid tile)
+          const targetLean = Math.min(1, Math.max(0.35, 1.18 - closestOneTileDist * 0.55));
+          const curLean = guest.proximityLeanFactor ?? 0;
+          guest.proximityLeanFactor = curLean + (targetLean - curLean) * Math.min(1, dt * 5.2);
+          guest.proximityLeanDir = leanDir;
+          guest.proximityPartnerId = closestWithinOneTile.id;
+          guest.proximityEngagementTime = (guest.proximityEngagementTime ?? 0) + dt;
+        } else {
+          guest.proximityLeanFactor = Math.max(0, (guest.proximityLeanFactor ?? 0) - dt * 3.4);
+          if ((guest.proximityLeanFactor ?? 0) <= 0.01) {
+            guest.proximityPartnerId = undefined;
+            guest.proximityEngagementTime = 0;
+          }
+        }
+
         if (guest.socialInteractionType && (guest.socialInteractionTimer ?? 0) > 0) {
           guest.socialInteractionTimer = Math.max(
             0,
@@ -3666,71 +3728,75 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
             guest.socialInteractionDuration = undefined;
             guest.socialPartnerScreenDir = undefined;
             guest.socialPartnerGridCoord = undefined;
+            guest.proximityLeanFactor = 0;
+            guest.proximityEngagementTime = 0;
           }
         } else if (
-          !isExteriorGuestState(guest.state) &&
-          guest.state !== 'CLIMBING_STAIRS' &&
-          guest.state !== 'DESCENDING_STAIRS' &&
+          canSocializeInterior &&
           (guest.socialInteractionCooldown ?? 0) <= 0
         ) {
-          // Look for a nearby interior guest on the same floor to share a spontaneous High-Five or Handshake
-          for (let oIdx = 0; oIdx < guests.length; oIdx++) {
-            const other = guests[oIdx];
-            if (
-              other.id === guest.id ||
-              other.floor !== guest.floor ||
-              isExteriorGuestState(other.state) ||
-              other.state === 'CLIMBING_STAIRS' ||
-              other.state === 'DESCENDING_STAIRS' ||
-              other.socialInteractionType ||
-              (other.socialInteractionCooldown ?? 0) > 0
-            ) {
-              continue;
-            }
-            const socialDist = Math.hypot(
-              other.gridX - guest.gridX,
-              other.gridY - guest.gridY
-            );
-            if (socialDist >= 0.35 && socialDist <= 1.88) {
-              const bothDancing =
-                (guest.state === 'DANCING' || guest.state === 'DANCER_MOVES') &&
-                (other.state === 'DANCING' || other.state === 'DANCER_MOVES');
-              const triggerChance = (bothDancing ? 0.58 : 0.38) * dt;
-              if (Math.random() < triggerChance) {
-                const highFiveProb =
-                  bothDancing || guest.hype >= 90 || other.hype >= 90 ? 0.58 : 0.36;
-                const kind: 'HIGH_FIVE' | 'HANDSHAKE' =
-                  Math.random() < highFiveProb ? 'HIGH_FIVE' : 'HANDSHAKE';
-                const dur = kind === 'HIGH_FIVE' ? 1.85 : 2.15;
-                const cooldown = 7.5 + Math.random() * 4.5;
+          // After leaning in to chat within 1 grid tile, transition into a High-Five or Handshake (max once per 30s per pair)
+          const engagedPartner =
+            closestWithinOneTile &&
+            !closestWithinOneTile.socialInteractionType &&
+            (closestWithinOneTile.socialInteractionCooldown ?? 0) <= 0 &&
+            (guest.socialPairCooldowns?.[closestWithinOneTile.id] ?? 0) <= 0 &&
+            (closestWithinOneTile.socialPairCooldowns?.[guest.id] ?? 0) <= 0 &&
+            (guest.proximityEngagementTime ?? 0) >= 0.55
+              ? closestWithinOneTile
+              : null;
 
-                // Determine isometric screen-X direction so each sprite reaches their nearest arm toward their partner
-                const guestIsoX = guest.gridX - guest.gridY;
-                const otherIsoX = other.gridX - other.gridY;
-                const dirForGuest: -1 | 1 = otherIsoX >= guestIsoX ? 1 : -1;
-                const dirForOther: -1 | 1 = dirForGuest === 1 ? -1 : 1;
+          if (engagedPartner) {
+            const bothDancing =
+              (guest.state === 'DANCING' || guest.state === 'DANCER_MOVES') &&
+              (engagedPartner.state === 'DANCING' || engagedPartner.state === 'DANCER_MOVES');
+            const triggerChance = (bothDancing ? 0.95 : 0.72) * dt;
+            if (Math.random() < triggerChance) {
+              const highFiveProb =
+                bothDancing || guest.hype >= 90 || engagedPartner.hype >= 90 ? 0.58 : 0.38;
+              const kind: 'HIGH_FIVE' | 'HANDSHAKE' =
+                Math.random() < highFiveProb ? 'HIGH_FIVE' : 'HANDSHAKE';
+              const dur = kind === 'HIGH_FIVE' ? 1.85 : 2.15;
+              const globalCooldown = 6.0 + Math.random() * 3.0;
+              const PAIR_COOLDOWN_SEC = 30.0;
 
-                guest.socialInteractionType = kind;
-                guest.socialInteractionPartnerId = other.id;
-                guest.socialInteractionPartnerName = other.name;
-                guest.socialInteractionTimer = dur;
-                guest.socialInteractionDuration = dur;
-                guest.socialInteractionCooldown = cooldown;
-                guest.socialPartnerScreenDir = dirForGuest;
-                guest.socialPartnerGridCoord = { x: other.gridX, y: other.gridY };
-                guest.hype = Math.min(100, guest.hype + 5);
+              const guestIsoX = guest.gridX - guest.gridY;
+              const otherIsoX = engagedPartner.gridX - engagedPartner.gridY;
+              const dirForGuest: -1 | 1 = otherIsoX >= guestIsoX ? 1 : -1;
+              const dirForOther: -1 | 1 = dirForGuest === 1 ? -1 : 1;
 
-                other.socialInteractionType = kind;
-                other.socialInteractionPartnerId = guest.id;
-                other.socialInteractionPartnerName = guest.name;
-                other.socialInteractionTimer = dur;
-                other.socialInteractionDuration = dur;
-                other.socialInteractionCooldown = cooldown;
-                other.socialPartnerScreenDir = dirForOther;
-                other.socialPartnerGridCoord = { x: guest.gridX, y: guest.gridY };
-                other.hype = Math.min(100, other.hype + 5);
-                break;
-              }
+              guest.socialInteractionType = kind;
+              guest.socialInteractionPartnerId = engagedPartner.id;
+              guest.socialInteractionPartnerName = engagedPartner.name;
+              guest.socialInteractionTimer = dur;
+              guest.socialInteractionDuration = dur;
+              guest.socialInteractionCooldown = globalCooldown;
+              guest.socialPairCooldowns = {
+                ...(guest.socialPairCooldowns || {}),
+                [engagedPartner.id]: PAIR_COOLDOWN_SEC,
+              };
+              guest.socialPartnerScreenDir = dirForGuest;
+              guest.socialPartnerGridCoord = {
+                x: engagedPartner.gridX,
+                y: engagedPartner.gridY,
+              };
+              guest.proximityEngagementTime = 0;
+              guest.hype = Math.min(100, guest.hype + 5);
+
+              engagedPartner.socialInteractionType = kind;
+              engagedPartner.socialInteractionPartnerId = guest.id;
+              engagedPartner.socialInteractionPartnerName = guest.name;
+              engagedPartner.socialInteractionTimer = dur;
+              engagedPartner.socialInteractionDuration = dur;
+              engagedPartner.socialInteractionCooldown = globalCooldown;
+              engagedPartner.socialPairCooldowns = {
+                ...(engagedPartner.socialPairCooldowns || {}),
+                [guest.id]: PAIR_COOLDOWN_SEC,
+              };
+              engagedPartner.socialPartnerScreenDir = dirForOther;
+              engagedPartner.socialPartnerGridCoord = { x: guest.gridX, y: guest.gridY };
+              engagedPartner.proximityEngagementTime = 0;
+              engagedPartner.hype = Math.min(100, engagedPartner.hype + 5);
             }
           }
         }
@@ -4002,7 +4068,7 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
               guest.floor,
               guest.id
             );
-            if (availSeatSlot && Math.random() < 0.58) {
+            if (availSeatSlot && (guest.isCelebrity || Math.random() < 0.58)) {
               assignGuestToFurnitureSlot(guest, availSeatSlot, items, 'WALKING_TO_SEAT');
               guest.stateTimer = 0.8;
             } else {
@@ -4091,11 +4157,18 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
                 guest.id
               );
 
-              if (availBarSlot && (!availSeatSlot || Math.random() < 0.46)) {
+              if (
+                !guest.isCelebrity &&
+                availBarSlot &&
+                (!availSeatSlot || Math.random() < 0.46)
+              ) {
                 assignGuestToFurnitureSlot(guest, availBarSlot, items, 'WALKING_TO_BAR');
                 guest.stateTimer = 0.8;
               } else if (availSeatSlot) {
                 assignGuestToFurnitureSlot(guest, availSeatSlot, items, 'WALKING_TO_SEAT');
+                guest.stateTimer = 0.8;
+              } else if (availBarSlot) {
+                assignGuestToFurnitureSlot(guest, availBarSlot, items, 'WALKING_TO_BAR');
                 guest.stateTimer = 0.8;
               } else {
                 guest.state = 'LEAVING';
@@ -4123,6 +4196,19 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
               const existingService = parentBooth
                 ? props.activeBottleServices?.[parentBooth.uid]
                 : undefined;
+
+              // Trigger the 'Paparazzi' floating camera mini-game when a Celebrity reaches a VIP booth!
+              if (parentBooth && guest.isCelebrity) {
+                props.onCelebrityReachedVipBooth?.(
+                  guest.id,
+                  guest.name,
+                  parentBooth.uid,
+                  guest.floor,
+                  guest.gridX,
+                  guest.gridY
+                );
+                spawnParticlesAboveDancer(guest, 10);
+              }
 
               if (
                 parentBooth &&
@@ -5946,46 +6032,110 @@ export const IsometricClubCanvas: React.FC<IsometricClubCanvasProps> = ({
         );
       }
 
-      // 9. JUICY ARCADE PILL FLOATING CASH, COMBO & HYPE POPUPS
+      // 9. NON-OBSTRUCTIVE POPUPS:
+      // - Tiny borderless micro-numbers for floor tips (+$85) so they never cover sprites
+      // - Compact Top-Sky HUD Ticker Pill (y = 50px, above the club roof) for event announcements (Level Up, Quests, VIP, etc.)
       const fts = floatingTextsRef.current;
+      let latestBannerFt: FloatingText | null = null;
+
       for (let i = 0; i < fts.length; i++) {
         const ft = fts[i];
         if (ft.floor !== props.activeFloor) continue;
-        const popElastic =
-          ft.age < 0.16
-            ? 0.55 + Math.sin((ft.age / 0.16) * Math.PI * 0.65) * 0.62
-            : 1.0;
-        const z = (45 + ft.age * 36) * scale;
+        const raw = ft.text.trim();
+
+        // Check if this is an event/announcement banner vs a short micro-tip (+$85)
+        const isBannerAnnouncement =
+          raw.length > 11 ||
+          /LEVEL|LVL|QUEST|CLAIM|UNLOCK|SYNC|PARTY|BASS|SNAP|VIRAL|PAPARAZZI|RUSH|LOOT|JACKPOT|SPINNING|BEAT|EDIT|MOVE|NEW|HIRE|BOTTLE|PARADE|STAGE|FLOOR|NEED|BAR|TILE|DEDICATED|MOOD|REFUND/i.test(
+            raw
+          );
+
+        if (isBannerAnnouncement) {
+          if (!latestBannerFt || ft.age <= latestBannerFt.age) {
+            latestBannerFt = ft;
+          }
+          continue;
+        }
+
+        // Short micro-tip (+$85): strip trailing words so it is just a tiny, background-free number that never covers sprites!
+        const compactTip = raw
+          .replace(/\s*(TIP|MIX|TABLE|VIP ID|🪩|✨)\s*/gi, '')
+          .trim()
+          .slice(0, 9);
+        if (!compactTip) continue;
+
+        const z = (54 + ft.age * 24) * scale;
         const sx = originX + (ft.gridX - ft.gridY) * (tileW / 2);
         const sy = originY + (ft.gridX + ft.gridY) * (tileH / 2) - z;
+        const fadeIn = Math.min(1, ft.age / 0.08);
+        const fadeOut = Math.max(0, Math.min(1, (1 - ft.age) * 1.45));
+        const alpha = fadeIn * fadeOut * 0.76;
+        if (alpha <= 0.04) continue;
+
         ctx.save();
-        const fontSize = Math.max(11, Math.round(13.5 * scale * popElastic));
-        ctx.font = `900 ${fontSize}px "Outfit", sans-serif`;
+        ctx.globalAlpha = alpha;
+        const fontSize = Math.max(8, Math.round(9.5 * scale));
+        ctx.font = `700 ${fontSize}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const alpha = Math.max(0, Math.min(1, (1 - ft.age) * 1.35));
-        ctx.globalAlpha = alpha;
-
-        const textW = ctx.measureText(ft.text).width;
-        const pillW = textW + 14 * scale;
-        const pillH = fontSize + 7 * scale;
-        fillStrokeRoundedRect(
-          ctx,
-          sx - pillW * 0.5,
-          sy - pillH * 0.5,
-          pillW,
-          pillH,
-          pillH * 0.5,
-          'rgba(9, 5, 24, 0.86)',
-          ft.color,
-          1.4 * scale
-        );
-
-        ctx.fillStyle = '#090518';
-        ctx.fillText(ft.text, sx + 1, sy + 1);
-        ctx.fillStyle = ft.color;
-        ctx.fillText(ft.text, sx, sy);
+        ctx.shadowColor = 'rgba(12, 8, 28, 0.7)';
+        ctx.shadowBlur = 2.5 * scale;
+        ctx.fillStyle = brightenHexColor(ft.color || '#fef08a', 0.48);
+        ctx.fillText(compactTip, sx, sy);
+        ctx.shadowBlur = 0;
         ctx.restore();
+      }
+
+      // Render at most ONE compact event toast pill in the top-center sky margin (above the isometric club, never over sprites!)
+      if (latestBannerFt) {
+        const rawBanner = latestBannerFt.text
+          .replace(/·\s*UNLOCKED:.*$/i, '')
+          .replace(/•\s*UNLOCKED:.*$/i, '')
+          .replace(/—\s*TAP.*$/i, '')
+          .replace(/REACHED!/i, '!')
+          .replace(/COMPLETE!/i, '!')
+          .trim();
+        const shortBanner =
+          rawBanner.length > 32 ? `${rawBanner.slice(0, 30).trim()}…` : rawBanner;
+
+        const fadeIn = Math.min(1, latestBannerFt.age / 0.08);
+        const fadeOut = Math.max(0, Math.min(1, (1 - latestBannerFt.age) * 1.4));
+        const bannerAlpha = fadeIn * fadeOut * 0.9;
+
+        if (bannerAlpha > 0.04) {
+          ctx.save();
+          ctx.globalAlpha = bannerAlpha;
+          const uiFont = Math.max(10, Math.min(12, Math.round(10.5 * scale)));
+          ctx.font = `700 ${uiFont}px "Outfit", sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          const readableCol = brightenHexColor(latestBannerFt.color || '#fef08a', 0.45);
+          const tw = ctx.measureText(shortBanner).width;
+          const pw = Math.min(width - 24, tw + 18);
+          const ph = uiFont + 10;
+          const bx = width * 0.5;
+          const by = 52; // Top sky margin right under the single-row top HUD bar, completely clear of all floor sprites!
+
+          fillStrokeRoundedRect(
+            ctx,
+            bx - pw * 0.5,
+            by - ph * 0.5,
+            pw,
+            ph,
+            ph * 0.5,
+            'rgba(32, 22, 64, 0.48)',
+            hexToRgba(readableCol, 0.42),
+            1
+          );
+
+          ctx.shadowColor = 'rgba(12, 8, 28, 0.6)';
+          ctx.shadowBlur = 3;
+          ctx.fillStyle = readableCol;
+          ctx.fillText(shortBanner, bx, by + 0.5);
+          ctx.shadowBlur = 0;
+          ctx.restore();
+        }
       }
 
       // 9B. LIVE HYPE COMBO STREAK & FEVER MULTIPLIER HUD OVERLAY
@@ -9198,14 +9348,14 @@ function drawIllustratedClubShell(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.strokeStyle = glowColor;
-    ctx.lineWidth = (signSeq.toggledOn ? 4.2 : 2.2) * scale;
-    ctx.globalAlpha = signSeq.toggledOn ? Math.min(1, 0.55 + sequencer.kickEnvelope * 0.45) : 0.25;
+    ctx.lineWidth = (signSeq.toggledOn ? 3.8 : 2.2) * scale;
+    ctx.globalAlpha = signSeq.toggledOn ? Math.min(0.95, 0.52 + sequencer.kickEnvelope * 0.4) : 0.38;
     ctx.strokeText(text, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 1.6 * scale;
+    ctx.globalAlpha = signSeq.toggledOn ? 0.96 : 0.82;
+    ctx.strokeStyle = 'rgba(28, 18, 56, 0.45)';
+    ctx.lineWidth = 1.1 * scale;
     ctx.strokeText(text, 0, 0);
-    ctx.fillStyle = signSeq.toggledOn ? textColor : glowColor;
+    ctx.fillStyle = signSeq.toggledOn ? textColor : brightenHexColor(glowColor, 0.38);
     ctx.fillText(text, 0, 0);
     ctx.restore();
   };
@@ -9581,11 +9731,11 @@ function drawIllustratedClubShell(
     signBox.w,
     signBox.h,
     5 * scale,
-    'rgba(13, 13, 20, 0.92)',
-    unlockedFloors >= 3 ? '#4ade80' : moodSecondary,
-    1.8 * scale
+    'rgba(38, 26, 76, 0.52)',
+    hexToRgba(unlockedFloors >= 3 ? '#4ade80' : moodSecondary, 0.55),
+    1.3 * scale
   );
-  ctx.fillStyle = '#67e8f9';
+  ctx.fillStyle = '#e0f2fe';
   ctx.font = `800 ${Math.max(7, Math.round(8.5 * scale))}px "Outfit", sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText(
@@ -9779,12 +9929,12 @@ function drawEntranceArchwayCutaway(
     badgeW,
     badgeH,
     4 * scale,
-    'rgba(12, 8, 26, 0.92)',
-    isClubFull ? '#f43f5e' : secondaryColor,
-    1.6 * scale
+    'rgba(38, 24, 72, 0.54)',
+    hexToRgba(isClubFull ? '#f43f5e' : secondaryColor, 0.55),
+    1.2 * scale
   );
-  ctx.fillStyle = isClubFull ? '#fda4af' : '#f8fafc';
-  ctx.font = `900 ${Math.max(6, Math.round(7.2 * scale))}px "JetBrains Mono", monospace`;
+  ctx.fillStyle = isClubFull ? '#fecdd3' : '#f8fafc';
+  ctx.font = `800 ${Math.max(6, Math.round(7.2 * scale))}px "JetBrains Mono", monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(
@@ -11224,9 +11374,11 @@ function drawVipBoothForegroundTable(
       pw,
       ph,
       4 * scale,
-      'rgba(15, 9, 32, 0.88)'
+      'rgba(44, 28, 84, 0.45)',
+      'rgba(253, 224, 71, 0.42)',
+      0.9 * scale
     );
-    ctx.fillStyle = '#fef08a';
+    ctx.fillStyle = '#fef9c3';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(pillText, bx, pillY);
@@ -11251,16 +11403,16 @@ function drawVipBoothForegroundTable(
   ctx.lineWidth = 1.0 * scale;
   ctx.stroke();
 
-  // If a VIP guest at this booth has placed a Bottle Service order waiting to be served, render an interactive "🍾 TAP TO SERVE" floating pill
+  // If a VIP guest at this booth has placed a Bottle Service order waiting to be served, render a tiny compact "🍾 TAP" icon pill on the table
   if (isWaitingOrder && bottleService) {
     ctx.save();
-    const bounce = Math.abs(Math.sin(t * 5.2)) * 3.5 * scale;
-    const badgeY = by - 25 * scale - bounce;
-    const label = `🍾 VIP BOTTLE ORDER! TAP TO SERVE (+$${bottleService.price})`;
-    ctx.font = `900 ${Math.max(8, Math.round(7.8 * scale))}px "Outfit", sans-serif`;
+    const bounce = Math.abs(Math.sin(t * 5.2)) * 2.5 * scale;
+    const badgeY = by - 18 * scale - bounce;
+    const label = `🍾 TAP`;
+    ctx.font = `800 ${Math.max(7, Math.round(6.8 * scale))}px "Outfit", sans-serif`;
     const tw = ctx.measureText(label).width;
-    const pw = tw + 14 * scale;
-    const ph = 15.5 * scale;
+    const pw = tw + 8 * scale;
+    const ph = 11.5 * scale;
 
     fillStrokeRoundedRect(
       ctx,
@@ -11268,10 +11420,12 @@ function drawVipBoothForegroundTable(
       badgeY - ph * 0.5,
       pw,
       ph,
-      6 * scale,
-      'rgba(250, 204, 21, 0.96)'
+      4.5 * scale,
+      'rgba(52, 32, 94, 0.52)',
+      'rgba(253, 224, 71, 0.6)',
+      1.0 * scale
     );
-    ctx.fillStyle = '#090514';
+    ctx.fillStyle = '#fef9c3';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(label, bx, badgeY);
@@ -12883,7 +13037,7 @@ function drawCharacter(
     }
   }
 
-  // State-Based Social 'HIGH_FIVE' & 'HANDSHAKE' Arm/Hand Kinematics between interacting guest sprites
+  // 1-Grid-Tile Conversational 'Lean-In' Posture & State-Based Social 'HIGH_FIVE' / 'HANDSHAKE' Kinematics
   const activeSocialType =
     !isExteriorGuestState(guest.state) &&
     guest.socialInteractionType &&
@@ -12892,7 +13046,50 @@ function drawCharacter(
       : undefined;
   let socialProg = 0;
   let socialEnv = 0;
-  const socialDir: -1 | 1 = guest.socialPartnerScreenDir ?? 1;
+  const socialDir: -1 | 1 =
+    guest.socialPartnerScreenDir ?? guest.proximityLeanDir ?? 1;
+
+  // Conversational Lean-In when within 1 grid tile of another guest prior to / blending into handshake & high-five
+  const rawProximityLean = !isExteriorGuestState(guest.state)
+    ? guest.proximityLeanFactor ?? 0
+    : 0;
+  const proximityDir: -1 | 1 = guest.proximityLeanDir ?? socialDir;
+  let conversationalLeanAngle = 0;
+
+  let socialImpactWobbleAngle = 0;
+  let socialImpactJitterX = 0;
+  let socialImpactJitterY = 0;
+  let socialImpactScaleX = 1;
+  let socialImpactScaleY = 1;
+  let socialImpactIntensity = 0;
+
+  if (rawProximityLean > 0.02 && !activeSocialType) {
+    // Subtle conversational lean-in movement: upper body shifts & tilts toward neighbor with expressive head nod & talking hand gesture
+    const talkCadence = Math.sin(t * 4.6 + seed * 1.3);
+    const nodWave = Math.sin(t * 6.2 + seed * 0.7);
+    swayX += proximityDir * (2.65 + talkCadence * 0.55) * rawProximityLean * scale;
+    headTiltX += proximityDir * (1.85 + nodWave * 0.48) * rawProximityLean * scale;
+    conversationalLeanAngle =
+      proximityDir * (0.068 + talkCadence * 0.016) * rawProximityLean;
+
+    // Subtle conversational hand gesture on the partner-facing arm while leaning in to chat
+    const gestureHandX =
+      (proximityDir > 0 ? 8.8 + talkCadence * 0.9 : -11.2 - talkCadence * 0.9) *
+      scale;
+    const gestureHandY = (-19.4 + nodWave * 1.35) * scale;
+    const gestureBlend = Math.min(0.68, rawProximityLean * 0.68);
+    if (proximityDir > 0) {
+      rightHandOffsetX =
+        rightHandOffsetX * (1 - gestureBlend) + gestureHandX * gestureBlend;
+      rightHandOffsetY =
+        rightHandOffsetY * (1 - gestureBlend) + gestureHandY * gestureBlend;
+    } else {
+      leftHandOffsetX =
+        leftHandOffsetX * (1 - gestureBlend) + gestureHandX * gestureBlend;
+      leftHandOffsetY =
+        leftHandOffsetY * (1 - gestureBlend) + gestureHandY * gestureBlend;
+    }
+  }
 
   if (activeSocialType) {
     const totalDur = Math.max(0.2, guest.socialInteractionDuration || 2.0);
@@ -12902,9 +13099,10 @@ function drawCharacter(
     const release = Math.min(1, (1 - socialProg) / 0.24);
     socialEnv = Math.sin(attack * Math.PI * 0.5) * Math.sin(release * Math.PI * 0.5);
 
-    // Friendly lean-in toward the interacting partner
-    swayX += socialDir * 2.35 * socialEnv * scale;
-    headTiltX = socialDir * 1.35 * socialEnv * scale;
+    // Maintain the friendly conversational lean-in posture as they transition into the handshake / high-five
+    swayX += socialDir * 2.55 * socialEnv * scale;
+    headTiltX = socialDir * 1.45 * socialEnv * scale;
+    conversationalLeanAngle = socialDir * 0.048 * socialEnv;
 
     if (activeSocialType === 'HIGH_FIVE') {
       // Celebratory upward High-Five arc & apex clap!
@@ -12919,6 +13117,20 @@ function drawCharacter(
       const targetHandX =
         (socialDir > 0 ? 11.4 + clapPulse * 1.5 : -13.8 - clapPulse * 1.5) * scale;
       const targetHandY = (-27.4 - clapPulse * 2.4) * scale;
+
+      // Elastic CSS-style impact wobble & recoil shake on both sprites when palms slap together!
+      if (socialProg >= 0.26 && socialProg <= 0.78) {
+        const impactNorm = (socialProg - 0.26) / 0.52; // 0 -> 1 across impact window
+        const decay = Math.pow(1 - impactNorm, 1.35);
+        const osc = Math.sin(impactNorm * Math.PI * 7.5);
+        socialImpactIntensity = decay * Math.sin(Math.min(1, impactNorm * 3.2) * Math.PI * 0.5);
+        // Recoil tilt away from the clap, followed by damped elastic wobble
+        socialImpactWobbleAngle = -socialDir * osc * 0.115 * decay;
+        socialImpactJitterX = -socialDir * osc * 1.95 * decay * scale;
+        socialImpactJitterY = -Math.abs(osc) * 1.35 * decay * scale;
+        socialImpactScaleX = 1 + osc * 0.068 * decay;
+        socialImpactScaleY = 1 - osc * 0.068 * decay;
+      }
 
       if (socialDir > 0) {
         rightHandOffsetX =
@@ -12936,6 +13148,19 @@ function drawCharacter(
       const pumpWave = Math.sin(socialProg * Math.PI * 6.5);
       const shakeOffsetY = pumpWave * 2.3 * socialEnv * scale;
       headTiltX += socialDir * pumpWave * 0.55 * socialEnv * scale;
+
+      // Subtle whole-sprite rhythmic shake & shoulder-jolt wobble synchronized with each handshake pump
+      if (socialProg >= 0.18 && socialProg <= 0.84) {
+        const shakeNorm = (socialProg - 0.18) / 0.66;
+        const shakeWindowEnv = Math.sin(shakeNorm * Math.PI);
+        const fastVib = Math.sin(shakeNorm * Math.PI * 10.0);
+        socialImpactIntensity = shakeWindowEnv * 0.85;
+        socialImpactWobbleAngle = socialDir * fastVib * 0.072 * shakeWindowEnv;
+        socialImpactJitterX = socialDir * fastVib * 1.35 * shakeWindowEnv * scale;
+        socialImpactJitterY = pumpWave * 1.25 * shakeWindowEnv * scale;
+        socialImpactScaleX = 1 + fastVib * 0.045 * shakeWindowEnv;
+        socialImpactScaleY = 1 - fastVib * 0.045 * shakeWindowEnv;
+      }
 
       const targetHandX = (socialDir > 0 ? 11.2 : -13.6) * scale;
       const targetHandY = -18.2 * scale + shakeOffsetY;
@@ -13242,6 +13467,23 @@ function drawCharacter(
   const torsoW = 14.0 * scale * bodyScaleX;
   const cx = px + swayX;
 
+  // Apply conversational 1-tile lean-in tilt + CSS-style whole-sprite impact wobble / shake transform around the sprite's pivot
+  const totalSocialAngle = conversationalLeanAngle + socialImpactWobbleAngle;
+  const hasSocialWobbleTransform =
+    Math.abs(totalSocialAngle) > 0.001 ||
+    (Boolean(activeSocialType) &&
+      (Math.abs(socialImpactJitterX) > 0.01 ||
+        Math.abs(socialImpactScaleX - 1) > 0.001));
+  if (hasSocialWobbleTransform) {
+    const pivotX = cx;
+    const pivotY = py - 14.0 * scale - bounce;
+    ctx.save();
+    ctx.translate(pivotX + socialImpactJitterX, pivotY + socialImpactJitterY);
+    ctx.rotate(totalSocialAngle);
+    ctx.scale(socialImpactScaleX, socialImpactScaleY);
+    ctx.translate(-pivotX, -pivotY);
+  }
+
   // 1. Legs & Trendy Streetwear Sneakers (Clean lineless fill — no internal seam lines at knees or ankles)
   const legW = 4.1 * scale * Math.max(0.75, bodyScaleX);
 
@@ -13520,7 +13762,7 @@ function drawCharacter(
         (activeSocialType === 'HIGH_FIVE' ? 10.5 : 9.5) * scale -
         socialProg * 3.5 * scale;
       const badgeText = activeSocialType === 'HIGH_FIVE' ? '🙌' : '🤝';
-      ctx.globalAlpha = Math.min(0.92, contactWindow * 1.15);
+      ctx.globalAlpha = Math.min(0.84, contactWindow * 1.05);
       fillStrokeRoundedRect(
         ctx,
         activeHandCx - 6.8 * scale,
@@ -13528,9 +13770,9 @@ function drawCharacter(
         13.6 * scale,
         12.4 * scale,
         6.2 * scale,
-        'rgba(15, 23, 42, 0.86)',
-        activeSocialType === 'HIGH_FIVE' ? '#facc15' : '#4ade80',
-        1.2 * scale
+        'rgba(42, 30, 78, 0.42)',
+        activeSocialType === 'HIGH_FIVE' ? 'rgba(250, 204, 21, 0.55)' : 'rgba(74, 222, 128, 0.55)',
+        0.95 * scale
       );
       ctx.font = `${Math.max(8, Math.round(8.5 * scale))}px "Outfit", sans-serif`;
       ctx.textAlign = 'center';
@@ -13736,6 +13978,36 @@ function drawCharacter(
     ctx.fill();
   }
 
+  // Subtle Kinetic Wobble / Shake Impact Vibration Lines beside both sprites on High-Five or Handshake contact
+  if (hasSocialWobbleTransform && socialImpactIntensity > 0.08) {
+    ctx.save();
+    const vibColor = activeSocialType === 'HIGH_FIVE' ? '#fde047' : '#38bdf8';
+    const outerSide = -socialDir; // outer shoulder recoil arcs
+    const arcBaseX = cx + outerSide * 11.2 * scale;
+    const arcBaseY = py - 21.5 * scale - bounce;
+    ctx.strokeStyle = vibColor;
+    ctx.lineCap = 'round';
+    for (let ringIdx = 0; ringIdx < 2; ringIdx++) {
+      const rOff = (ringIdx * 2.6 + (t * 22 % 2.2)) * scale;
+      ctx.globalAlpha = Math.min(0.88, socialImpactIntensity * (0.82 - ringIdx * 0.28));
+      ctx.lineWidth = (1.55 - ringIdx * 0.35) * scale;
+      ctx.beginPath();
+      ctx.moveTo(arcBaseX + outerSide * rOff, arcBaseY - (3.8 + ringIdx * 1.1) * scale);
+      ctx.quadraticCurveTo(
+        arcBaseX + outerSide * (rOff + 2.4 * scale),
+        arcBaseY,
+        arcBaseX + outerSide * rOff,
+        arcBaseY + (3.8 + ringIdx * 1.1) * scale
+      );
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  if (hasSocialWobbleTransform) {
+    ctx.restore();
+  }
+
   // 6B. Orbiting & Twinkling 4-Point Diamond Sparkle Starbursts Around CELEBRITY Guests so players immediately recognize a Celebrity!
   if (guest.isCelebrity) {
     const celebSparkleOffsets = [
@@ -13788,12 +14060,12 @@ function drawCharacter(
       badgeW,
       badgeH,
       4.8 * scale,
-      isCelebBadge ? 'rgba(46, 16, 101, 0.96)' : 'rgba(19, 13, 36, 0.94)',
-      isCelebBadge ? '#f472b6' : '#facc15',
-      Math.max(1, (isCelebBadge ? 1.45 : 1.2) * scale)
+      isCelebBadge ? 'rgba(68, 28, 135, 0.48)' : 'rgba(42, 28, 78, 0.44)',
+      isCelebBadge ? 'rgba(244, 114, 182, 0.65)' : 'rgba(250, 204, 21, 0.6)',
+      Math.max(0.9, (isCelebBadge ? 1.15 : 1.0) * scale)
     );
-    ctx.fillStyle = '#fde047';
-    ctx.font = `900 ${Math.max(6, Math.round((isCelebBadge ? 6.4 : 6.2) * scale))}px "Outfit", sans-serif`;
+    ctx.fillStyle = '#fef9c3';
+    ctx.font = `800 ${Math.max(6, Math.round((isCelebBadge ? 6.4 : 6.2) * scale))}px "Outfit", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(isCelebBadge ? '✨ CELEB' : '★ VIP', headX, badgeY + badgeH * 0.52);
@@ -13861,12 +14133,12 @@ function drawTaxiStandWaitTimerHud(
   const pillY = y - pillH / 2;
 
   // Soft drop shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
+  ctx.fillStyle = 'rgba(15, 10, 32, 0.22)';
   ctx.beginPath();
   ctx.roundRect(pillX, pillY + 1.5 * s, pillW, pillH, 7.5 * s);
   ctx.fill();
 
-  // Sleek dark night-club capsule with dynamic progress-colored border
+  // Subtle translucent capsule with progress-colored border
   fillStrokeRoundedRect(
     ctx,
     pillX,
@@ -13874,9 +14146,9 @@ function drawTaxiStandWaitTimerHud(
     pillW,
     pillH,
     7.5 * s,
-    'rgba(15, 23, 42, 0.94)',
-    accentColor,
-    1.5 * s
+    'rgba(38, 32, 74, 0.52)',
+    hexToRgba(accentColor, 0.65),
+    1.2 * s
   );
 
   // Small bottom pointer triangle pointing down to the waiting passenger
@@ -13885,7 +14157,7 @@ function drawTaxiStandWaitTimerHud(
   ctx.lineTo(x, pillY + pillH + 3.4 * s);
   ctx.lineTo(x + 3.2 * s, pillY + pillH - 0.6 * s);
   ctx.closePath();
-  ctx.fillStyle = accentColor;
+  ctx.fillStyle = hexToRgba(accentColor, 0.65);
   ctx.fill();
 
   // 1. Animated Circular Radial Wait-Timer Stopwatch Dial on the left side of the capsule
@@ -13893,8 +14165,8 @@ function drawTaxiStandWaitTimerHud(
   const dialCy = y - 0.6 * s;
   const dialR = 4.8 * s;
 
-  // Inner dark dial face
-  ctx.fillStyle = '#090d16';
+  // Inner subtle dial face
+  ctx.fillStyle = 'rgba(24, 20, 48, 0.48)';
   ctx.beginPath();
   ctx.arc(dialCx, dialCy, dialR, 0, Math.PI * 2);
   ctx.fill();
@@ -13997,15 +14269,17 @@ function drawPatronQuoteTooltip(
     boxW,
     boxH,
     6 * s,
-    'rgba(13, 13, 20, 0.92)'
+    'rgba(42, 30, 78, 0.48)',
+    'rgba(148, 163, 184, 0.32)',
+    0.9 * s
   );
 
-  ctx.fillStyle = '#38bdf8';
-  ctx.font = `900 ${Math.max(7, Math.round(7.5 * s))}px "Outfit", sans-serif`;
+  ctx.fillStyle = '#7dd3fc';
+  ctx.font = `800 ${Math.max(7, Math.round(7.5 * s))}px "Outfit", sans-serif`;
   ctx.textAlign = 'center';
   ctx.fillText(name, x, y - 3 * s);
 
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = '#ffffff';
   ctx.font = `700 ${Math.max(7, Math.round(7.2 * s))}px "Outfit", sans-serif`;
   ctx.fillText(quote, x, y + 7.5 * s);
 
@@ -14043,13 +14317,13 @@ function drawIllustratedSpeechBubble(
   const r = (isCashCoin || isPurpleStar ? 8.5 : 11.5) * s;
 
   // Soft drop shadow
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.30)';
+  ctx.fillStyle = 'rgba(15, 10, 32, 0.20)';
   ctx.beginPath();
   ctx.arc(x, y + 1.5 * s, r, 0, Math.PI * 2);
   ctx.fill();
 
   // Main Circular Bubble (clean lineless fill — no stroke lines!)
-  ctx.fillStyle = isCashCoin ? '#eab308' : isPurpleStar ? '#581c87' : '#ffffff';
+  ctx.fillStyle = isCashCoin ? '#eab308' : isPurpleStar ? 'rgba(126, 34, 206, 0.78)' : 'rgba(255, 255, 255, 0.92)';
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fill();
@@ -14061,12 +14335,12 @@ function drawIllustratedSpeechBubble(
     ctx.lineTo(x, y + r + 4.2 * s);
     ctx.lineTo(x + 3.4 * s, y + r - 1.5 * s);
     ctx.closePath();
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
     ctx.fill();
   }
 
   if (bubble === 'MUSIC') {
-    ctx.fillStyle = INK;
+    ctx.fillStyle = '#7c3aed';
     ctx.font = `900 ${Math.round(13.5 * s)}px sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -15831,39 +16105,6 @@ function drawSelectedSpriteMoodOverlay(
   ctx.globalAlpha = 0.22;
   ctx.fill();
   ctx.globalAlpha = 1;
-
-  // Floating lineless mood pill badge above head
-  const badgeY = py - 52 * scale - Math.abs(Math.sin(t * 4)) * 2.5 * scale;
-  const labelText = `${mood.moodEmoji} ${mood.name.toUpperCase()} · ${mood.moodLabel}`;
-  ctx.font = `800 ${Math.max(8, Math.round(7.8 * scale))}px "Outfit", sans-serif`;
-  const textW = ctx.measureText(labelText).width;
-  const pillW = textW + 14 * scale;
-  const pillH = 15 * scale;
-
-  fillStrokeRoundedRect(
-    ctx,
-    px - pillW * 0.5,
-    badgeY - pillH * 0.5,
-    pillW,
-    pillH,
-    6 * scale,
-    'rgba(12, 8, 28, 0.92)'
-  );
-  // Subtle colored bottom accent bar inside pill (lineless)
-  fillStrokeRoundedRect(
-    ctx,
-    px - pillW * 0.5 + 4 * scale,
-    badgeY + pillH * 0.5 - 2.4 * scale,
-    pillW - 8 * scale,
-    1.8 * scale,
-    1 * scale,
-    mood.moodColor
-  );
-
-  ctx.fillStyle = '#f8fafc';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(labelText, px, badgeY - 0.5 * scale);
   ctx.restore();
 }
 
@@ -16171,26 +16412,14 @@ function drawDecorationEditAndNewBeaconOverlays(
           ctx.fillText(dir.label, ax, ay + 0.5 * scale);
         }
 
-        // High-visibility overhead Edit Mode Badge above the decoration
-        const floatY = sy - 54 * scale - Math.abs(Math.sin(t * 5.5)) * 5 * scale;
-        const titleText = `✥ EDIT MODE: ${cat.name.toUpperCase()}`;
-        const subText = 'TAP ANY OPEN TILE TO MOVE · ROTATE OR NUDGE BELOW';
+        // Compact 1-line Edit Mode micro-tag above the decoration
+        const floatY = sy - 38 * scale - Math.abs(Math.sin(t * 5.5)) * 3 * scale;
+        const titleText = `✥ MOVE`;
 
-        ctx.font = `900 ${Math.max(9, Math.round(10.5 * scale))}px "Outfit", sans-serif`;
+        ctx.font = `800 ${Math.max(8, Math.round(8.5 * scale))}px "Outfit", sans-serif`;
         const w1 = ctx.measureText(titleText).width;
-        ctx.font = `800 ${Math.max(7, Math.round(7.8 * scale))}px "JetBrains Mono", monospace`;
-        const w2 = ctx.measureText(subText).width;
-
-        const boxW = Math.max(w1, w2) + 22 * scale;
-        const boxH = 30 * scale;
-
-        // Vertical connector beam from badge to item center
-        ctx.strokeStyle = '#22d3ee';
-        ctx.lineWidth = 2.2 * scale;
-        ctx.beginPath();
-        ctx.moveTo(sx, floatY + boxH * 0.5);
-        ctx.lineTo(sx, sy - 10 * scale);
-        ctx.stroke();
+        const boxW = w1 + 12 * scale;
+        const boxH = 15 * scale;
 
         fillStrokeRoundedRect(
           ctx,
@@ -16198,21 +16427,16 @@ function drawDecorationEditAndNewBeaconOverlays(
           floatY - boxH * 0.5,
           boxW,
           boxH,
-          9 * scale,
-          'rgba(10, 14, 34, 0.96)',
-          '#22d3ee',
-          2.4 * scale
+          6 * scale,
+          'rgba(32, 22, 64, 0.52)',
+          'rgba(34, 211, 238, 0.65)',
+          1.2 * scale
         );
 
-        ctx.fillStyle = '#facc15';
-        ctx.font = `900 ${Math.max(9, Math.round(10.5 * scale))}px "Outfit", sans-serif`;
+        ctx.fillStyle = '#fef9c3';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(titleText, sx, floatY - 5 * scale);
-
-        ctx.fillStyle = '#67e8f9';
-        ctx.font = `800 ${Math.max(7, Math.round(7.8 * scale))}px "JetBrains Mono", monospace`;
-        ctx.fillText(subText, sx, floatY + 7.5 * scale);
+        ctx.fillText(titleText, sx, floatY + 0.5 * scale);
 
         ctx.restore();
       }
@@ -16320,26 +16544,14 @@ function drawDecorationEditAndNewBeaconOverlays(
           );
           ctx.stroke();
 
-          // Bouncing downward pointer arrow + floating "✨ NEW! [ITEM NAME] (X,Y)" badge
-          const badgeY = sy - 64 * scale - bounce;
-          const titleText = `✨ NEW: ${cat.name.toUpperCase()} (${newItem.gridX},${newItem.gridY})`;
-          const subText = 'HOLD ITEM TO MOVE · TAP TO INTERACT';
+          // Compact 1-line "✨ NEW" micro-badge
+          const badgeY = sy - 38 * scale - bounce * 0.5;
+          const titleText = `✨ NEW`;
 
-          ctx.font = `900 ${Math.max(9, Math.round(10 * scale))}px "Outfit", sans-serif`;
+          ctx.font = `800 ${Math.max(8, Math.round(8.5 * scale))}px "Outfit", sans-serif`;
           const tw1 = ctx.measureText(titleText).width;
-          ctx.font = `800 ${Math.max(7, Math.round(7.5 * scale))}px "JetBrains Mono", monospace`;
-          const tw2 = ctx.measureText(subText).width;
-          const pillW = Math.max(tw1, tw2) + 20 * scale;
-          const pillH = 28 * scale;
-
-          // Downward triangle pointer under the badge
-          ctx.fillStyle = '#4ade80';
-          ctx.beginPath();
-          ctx.moveTo(sx - 7 * scale, badgeY + pillH * 0.5);
-          ctx.lineTo(sx + 7 * scale, badgeY + pillH * 0.5);
-          ctx.lineTo(sx, badgeY + pillH * 0.5 + 9 * scale);
-          ctx.closePath();
-          ctx.fill();
+          const pillW = tw1 + 12 * scale;
+          const pillH = 15 * scale;
 
           fillStrokeRoundedRect(
             ctx,
@@ -16347,21 +16559,16 @@ function drawDecorationEditAndNewBeaconOverlays(
             badgeY - pillH * 0.5,
             pillW,
             pillH,
-            8 * scale,
-            'rgba(6, 24, 18, 0.95)',
-            '#4ade80',
-            2.3 * scale
+            6 * scale,
+            'rgba(16, 48, 36, 0.52)',
+            'rgba(74, 222, 128, 0.65)',
+            1.2 * scale
           );
 
-          ctx.fillStyle = '#4ade80';
-          ctx.font = `900 ${Math.max(9, Math.round(10 * scale))}px "Outfit", sans-serif`;
+          ctx.fillStyle = '#a7f3d0';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
-          ctx.fillText(titleText, sx, badgeY - 4.5 * scale);
-
-          ctx.fillStyle = '#a7f3d0';
-          ctx.font = `800 ${Math.max(7, Math.round(7.5 * scale))}px "JetBrains Mono", monospace`;
-          ctx.fillText(subText, sx, badgeY + 7 * scale);
+          ctx.fillText(titleText, sx, badgeY + 0.5 * scale);
 
           ctx.restore();
         }
